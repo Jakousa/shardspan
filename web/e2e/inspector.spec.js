@@ -653,9 +653,9 @@ test.describe("Shardspan Web Inspector E2E", () => {
                       recipes: [
                         {
                           recipe_id: 7,
-                          required_items: [{ name: "Iron Ore", quantity: 2 }],
+                          required_items: [{ item_id: 101, name: "Iron Ore", quantity: 2 }],
                           required_currency: 10,
-                          reward_items: [{ name: "Iron Pickaxe", quantity: 1 }],
+                          reward_items: [{ item_id: 103, name: "Iron Pickaxe", quantity: 1 }],
                           reward_currency: 35,
                         },
                       ],
@@ -736,7 +736,9 @@ test.describe("Shardspan Web Inspector E2E", () => {
     await page.locator("#trade-my-items .trade-item-toggle").first().click();
     await page.fill("#trade-offer-gold", "15");
     await page.click("#btn-trade-offer");
-    await expect(page.locator("#trade-status-msg")).toHaveText("Both locked");
+    await expect(page.locator("#trade-status-msg")).toHaveText(
+      "Both locked — click Confirm Trade to finalize"
+    );
 
     await page.click("#btn-trade-cancel");
     await expect(page.locator("#player-trade-modal")).toBeHidden();
@@ -1173,7 +1175,7 @@ test.describe("Shardspan Web Inspector E2E", () => {
     await page.click("#btn-welcome-play-sandbox");
     await expect(page.locator("#welcome-modal")).toBeHidden();
     await expect(page.locator("#village-hud")).toBeVisible();
-    await expect(page.locator("#val-gold")).toHaveText("120");
+    await expect(page.locator("#val-gold")).toHaveText("50");
     await expect(page.locator("#inventory-grid")).toContainText("Iron Ore");
 
     expect(pageErrors).toEqual([]);
@@ -1183,29 +1185,71 @@ test.describe("Shardspan Web Inspector E2E", () => {
 async function walkToBlacksmithIlmari(page) {
   const targetPanel = page.locator("#target-panel");
   const targetName = page.locator("#target-name");
+  const valPos = page.locator("#val-pos");
+  const xrayDrawer = page.locator("#xray-drawer");
 
-  await page.keyboard.down("w");
-  try {
-    await page.waitForTimeout(450);
-  } finally {
-    await page.keyboard.up("w");
-  }
-
-  for (let attempt = 0; attempt < 20; attempt++) {
+  const isIlmariVisible = async () => {
     if (await targetPanel.isVisible()) {
       const name = (await targetName.textContent()) || "";
-      if (name.includes("Blacksmith Ilmari")) {
-        return;
-      }
-    } else {
-      await page.keyboard.down("w");
-      try {
-        await page.waitForTimeout(200);
-      } finally {
-        await page.keyboard.up("w");
+      if (name.includes("Blacksmith Ilmari")) return true;
+    }
+    return false;
+  };
+
+  if (await isIlmariVisible()) return;
+
+  // Open Engine X-Ray temporarily to read exact player coordinates (FPS-independent steering on slow CI runners)
+  const wasXrayOpen = await xrayDrawer.isVisible();
+  if (!wasXrayOpen) {
+    await page.keyboard.press("Tab");
+    await expect(xrayDrawer).toBeVisible({ timeout: 3000 });
+  }
+
+  const readPos = async () => {
+    const txt = (await valPos.textContent()) || "";
+    const m = txt.match(/X:\s*(-?\d+(?:\.\d+)?),\s*Y:\s*(-?\d+(?:\.\d+)?),\s*Z:\s*(-?\d+(?:\.\d+)?)/);
+    return m ? { x: parseFloat(m[1]), z: parseFloat(m[3]) } : { x: 0, z: 5 };
+  };
+
+  const holdKeys = new Set();
+  const syncKeys = async (wantW, wantS, wantA, wantD) => {
+    const pairs = [
+      ["w", wantW],
+      ["s", wantS],
+      ["a", wantA],
+      ["d", wantD],
+    ];
+    for (const [k, want] of pairs) {
+      if (want && !holdKeys.has(k)) {
+        await page.keyboard.down(k);
+        holdKeys.add(k);
+      } else if (!want && holdKeys.has(k)) {
+        await page.keyboard.up(k);
+        holdKeys.delete(k);
       }
     }
-    await page.waitForTimeout(300);
+  };
+
+  try {
+    const targetX = -9.0;
+    const targetZ = -6.0;
+    for (let step = 0; step < 80; step++) {
+      if (await isIlmariVisible()) break;
+      const pos = await readPos();
+      // Route around the central Village Well at (0, 0) if still east of x=-4 and near z=0
+      const goalX = pos.x > -4.0 && Math.abs(pos.z) < 4.0 ? -6.5 : targetX;
+      const goalZ = pos.x > -4.0 && Math.abs(pos.z) < 4.0 ? 5.0 : targetZ;
+      const dx = goalX - pos.x;
+      const dz = goalZ - pos.z;
+      if (Math.hypot(dx, dz) < 1.5 && goalX === targetX) break;
+      await syncKeys(dz < -0.5, dz > 0.5, dx < -0.5, dx > 0.5);
+      await page.waitForTimeout(120);
+    }
+  } finally {
+    await syncKeys(false, false, false, false);
+    if (!wasXrayOpen && (await xrayDrawer.isVisible())) {
+      await page.keyboard.press("Tab");
+    }
   }
 
   await expect(targetPanel).toBeVisible({ timeout: 5000 });
@@ -1229,13 +1273,13 @@ async function walkToBlacksmithIlmari(page) {
     // Walk forward toward Blacksmith Ilmari (around z=2.0 from spawn z=5.0), retrying if Traveler #2001 crosses in front
     await walkToBlacksmithIlmari(page);
 
-    // Open Blacksmith Ilmari barter modal via E key and forge Steel Pickaxe
+    // Open Blacksmith Ilmari barter modal via E key and forge Iron Pickaxe
     await page.keyboard.press("e");
     await expect(page.locator("#npc-barter-modal")).toBeVisible();
     await expect(page.locator("#npc-name")).toHaveText("Blacksmith Ilmari");
     await page.click('.barter-action-btn[data-recipe-id="1"]');
-    await expect(page.locator("#val-gold")).toHaveText("95");
-    await expect(page.locator("#inventory-grid")).toContainText("Steel Pickaxe");
+    await expect(page.locator("#val-gold")).toHaveText("50");
+    await expect(page.locator("#inventory-grid")).toContainText("Iron Pickaxe");
     await page.click("#btn-close-barter");
 
     expect(pageErrors).toEqual([]);

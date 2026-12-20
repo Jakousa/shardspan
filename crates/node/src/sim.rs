@@ -364,6 +364,11 @@ impl TickSimulation {
                     m.sequence,
                 ) {
                     Ok(_) => {
+                        if m.yaw.is_finite() {
+                            if let Some(entity) = self.entity_store.get_mut_by_guid(guid) {
+                                entity.rotation = m.yaw;
+                            }
+                        }
                         metrics::counter!("mmo_node_client_movements_processed_total").increment(1);
                     }
                     Err(snap_back) => {
@@ -478,7 +483,26 @@ impl TickSimulation {
                             }
                             metrics::counter!("mmo_node_modular_packet_success_total").increment(1);
                         }
-                        Err(_) => {
+                        Err(err) => {
+                            let payload = serde_json::to_vec(&serde_json::json!({
+                                "error": err.to_string(),
+                            }))
+                            .unwrap_or_else(|_| err.to_string().into_bytes());
+                            self.pending_broadcast_jobs
+                                .push(crate::aoi::AoiBroadcastJob {
+                                    session_id: input.session_id,
+                                    player_guid: guid,
+                                    packets: vec![
+                                        shardspan_schema::client::ClientPacket::InteractionResult(
+                                            shardspan_schema::client::InteractionResultPacket {
+                                                action_id: interact.action_id,
+                                                success: false,
+                                                error_code: 1,
+                                                payload,
+                                            },
+                                        ),
+                                    ],
+                                });
                             metrics::counter!("mmo_node_modular_packet_error_total").increment(1);
                         }
                     }
@@ -4199,6 +4223,112 @@ mod tests {
                 }
                 other => panic!("Expected InteractionResult, got {:?}", other),
             }
+        }
+    }
+
+    #[test]
+    fn test_client_movement_persists_yaw_rotation() {
+        use shardspan_schema::client::{ClientPacket, MovementPacket, Vec3};
+
+        let bounds = BoundingBox3D::new((-200.0, -200.0, -200.0), (200.0, 200.0, 200.0));
+        let mut sim = TickSimulation::new(1, bounds);
+        let guid = Guid::new(EntityType::Player, 1, 701);
+        sim.hydrate_player_session(guid, 701, 1, None, 80.0);
+        sim.entity_store.get_mut_by_guid(guid).unwrap().position = (10.0, 0.0, 10.0);
+
+        let target_yaw = 1.25_f32;
+        sim.handle_client_input(QueuedClientInput {
+            session_id: 701,
+            entity_guid: guid.raw(),
+            session_epoch: 1,
+            packet: ClientPacket::Movement(MovementPacket {
+                entity_id: guid.raw(),
+                position: Vec3::new(10.0, 0.0, 10.0),
+                velocity: Vec3::new(0.0, 0.0, 0.0),
+                yaw: target_yaw,
+                pitch: 0.0,
+                timestamp: 0,
+                sequence: 1,
+            }),
+        });
+
+        let entity = sim.entity_store.get_by_guid(guid).unwrap();
+        assert!((entity.rotation - target_yaw).abs() < 1e-6);
+
+        // Non-finite yaw must be ignored
+        sim.handle_client_input(QueuedClientInput {
+            session_id: 701,
+            entity_guid: guid.raw(),
+            session_epoch: 1,
+            packet: ClientPacket::Movement(MovementPacket {
+                entity_id: guid.raw(),
+                position: Vec3::new(10.0, 0.0, 10.0),
+                velocity: Vec3::new(0.0, 0.0, 0.0),
+                yaw: f32::NAN,
+                pitch: 0.0,
+                timestamp: 0,
+                sequence: 2,
+            }),
+        });
+        let entity = sim.entity_store.get_by_guid(guid).unwrap();
+        assert!((entity.rotation - target_yaw).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_modular_packet_error_returns_interaction_result() {
+        use shardspan_schema::client::{ClientPacket, InteractionPacket, InteractionType};
+
+        struct AlwaysFailHandler;
+        impl shardspan_core::plugin::ModularPacketHandler for AlwaysFailHandler {
+            fn handle(
+                &self,
+                _entity_guid: Guid,
+                _sub_opcode: u16,
+                _payload: &[u8],
+                _entities: &mut shardspan_core::EntityStore,
+            ) -> Result<Option<Vec<u8>>, shardspan_core::plugin::PacketHandlerError> {
+                Err(shardspan_core::plugin::PacketHandlerError::Custom(
+                    "boom".to_string(),
+                ))
+            }
+        }
+
+        let bounds = BoundingBox3D::new((-200.0, -200.0, -200.0), (200.0, 200.0, 200.0));
+        let mut sim = TickSimulation::new(1, bounds);
+        let module_id: u16 = 0x77;
+        let action_id: u32 = ((module_id as u32) << 16) | 1;
+        sim.packets.register(module_id, Box::new(AlwaysFailHandler));
+
+        let guid = Guid::new(EntityType::Player, 1, 702);
+        sim.hydrate_player_session(guid, 702, 1, None, 80.0);
+        sim.drain_broadcast_jobs();
+
+        sim.handle_client_input(QueuedClientInput {
+            session_id: 702,
+            entity_guid: guid.raw(),
+            session_epoch: 1,
+            packet: ClientPacket::Interaction(InteractionPacket {
+                source_guid: guid.raw(),
+                target_guid: 0,
+                interaction_type: InteractionType::Custom(1),
+                action_id,
+                payload: bytes::Bytes::new(),
+            }),
+        });
+
+        let jobs = sim.drain_broadcast_jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].session_id, 702);
+        assert_eq!(jobs[0].packets.len(), 1);
+        match &jobs[0].packets[0] {
+            ClientPacket::InteractionResult(res) => {
+                assert_eq!(res.action_id, action_id);
+                assert!(!res.success);
+                assert_eq!(res.error_code, 1);
+                let json: serde_json::Value = serde_json::from_slice(&res.payload).unwrap();
+                assert!(json["error"].as_str().unwrap().contains("boom"));
+            }
+            other => panic!("Expected InteractionResult, got {:?}", other),
         }
     }
 }

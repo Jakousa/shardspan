@@ -700,7 +700,7 @@ export class ClientWorldBridge {
       let qx = 0, qy = 0, qz = 0, qw = 1;
       let sx = 1, sy = 1, sz = 1;
       let stateFlags = 0;
-      let hpPct = 1.0;
+      let hpPct = -1.0;
       let revision = 1;
 
       let properties = {};
@@ -980,9 +980,10 @@ export class ClientWorldBridge {
     floatBuffer[offset + 2] = localPlayerPos.x;
     floatBuffer[offset + 3] = localPlayerPos.y;
     floatBuffer[offset + 4] = localPlayerPos.z;
+    const localEnt = this.entities.get(this.localPlayerGuid);
     floatBuffer[offset + 5] = localPlayerYaw;
-    floatBuffer[offset + 6] = 1.0;
-    floatBuffer[offset + 7] = 0.0;
+    floatBuffer[offset + 6] = localEnt?.hpPct ?? 1.0;
+    floatBuffer[offset + 7] = localEnt?.castPct ?? 0.0;
     floatBuffer[offset + 8] = 1.0;
     offset += entityStride;
 
@@ -1382,24 +1383,103 @@ if (typeof window !== "undefined") {
       transport.sendStream(pkt);
     }
 
+    function resolveVillageEntityLabel(ent) {
+      if (!ent) return { name: "Unknown", subtitle: "", typeLabel: "Entity", variant: "" };
+      if (ent.type === 1) {
+        if (BigInt(ent.id) === BigInt(world.localPlayerGuid)) {
+          return { name: "You", subtitle: "Adventurer", typeLabel: "Player", variant: "" };
+        }
+        const shortId = String(BigInt(ent.id) & 0xffffffffn).slice(-4);
+        const name = ent.name || `Traveler #${shortId}`;
+        return { name, subtitle: "Click or [E] Trade", typeLabel: "Player", variant: "" };
+      }
+      if (ent.type === 2) {
+        const lowerName = String(ent.name || "").toLowerCase();
+        if (lowerName.includes("ilmari") || lowerName.includes("blacksmith")) {
+          return { name: ent.name || "Blacksmith Ilmari", subtitle: "Smithy", typeLabel: "Villager NPC", variant: "blacksmith" };
+        }
+        if (lowerName.includes("aino") || lowerName.includes("herbalist")) {
+          return { name: ent.name || "Herbalist Aino", subtitle: "Apothecary", typeLabel: "Villager NPC", variant: "herbalist" };
+        }
+        if (lowerName.includes("väinö") || lowerName.includes("vaino") || lowerName.includes("elder")) {
+          return { name: ent.name || "Elder Väinö", subtitle: "Village Elder", typeLabel: "Villager NPC", variant: "elder" };
+        }
+        // Fallback for live servers that omit name string in EntityState: match by spawn/sequence index
+        const seq = Number(BigInt(ent.id) & 0xffffffffn);
+        const idx = Math.abs(seq) % 3;
+        if (idx === 0 || (ent.x < -5 && ent.z < -2)) {
+          return { name: "Blacksmith Ilmari", subtitle: "Smithy", typeLabel: "Villager NPC", variant: "blacksmith" };
+        }
+        if (idx === 1 || (ent.x > 5 && ent.z < -2)) {
+          return { name: "Herbalist Aino", subtitle: "Apothecary", typeLabel: "Villager NPC", variant: "herbalist" };
+        }
+        return { name: "Elder Väinö", subtitle: "Village Elder", typeLabel: "Villager NPC", variant: "elder" };
+      }
+      return { name: ent.name || `Entity #${ent.id}`, subtitle: "", typeLabel: "Creature", variant: "" };
+    }
+
+    function bindVillageCanvasPicking(renderer) {
+      const canvas = renderer?.renderer?.domElement;
+      if (!canvas) return;
+      let downX = 0;
+      let downY = 0;
+      canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        downX = e.clientX;
+        downY = e.clientY;
+      });
+      canvas.addEventListener("pointerup", (e) => {
+        if (e.button !== 0 || activeGameMode !== "village" || freeCam.enabled) return;
+        if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+        if (welcomeModal && welcomeModal.style.display !== "none") return;
+        if (ui.npcBarterModal && ui.npcBarterModal.style.display !== "none") return;
+        if (ui.playerTradeModal && ui.playerTradeModal.style.display !== "none") return;
+        const pickedId = renderer.pickEntityAtClientCoords?.(e.clientX, e.clientY);
+        if (!pickedId) return;
+        const ent = world.entities.get(pickedId) || Array.from(world.entities.values()).find((x) => String(x.id) === String(pickedId));
+        if (!ent || BigInt(ent.id) === BigInt(world.localPlayerGuid)) return;
+        const p = activeControls?.position ?? { x: 0, y: 0, z: 0 };
+        const dist = Math.hypot(ent.x - p.x, ent.y - p.y, ent.z - p.z);
+        if (dist <= 5.0) {
+          performInspect({ ...ent, distance: dist });
+        } else {
+          const info = resolveVillageEntityLabel(ent);
+          ui.showToast(`Move closer to ${info.name} (${dist.toFixed(1)}m away)`, "info", 1800);
+        }
+      });
+    }
+
     function performInspect(target) {
       if (devTools.sandboxEnabled) {
         if (activeGameMode === "village" && target?.id != null) {
+          if (target.type === 1 && BigInt(target.id) !== BigInt(world.localPlayerGuid)) {
+            const info = resolveVillageEntityLabel(target);
+            const tradeRes = devTools.handleVillageSandboxTradeStart(target.id, info.name);
+            if (tradeRes?.active_trade) {
+              activeTradeSessionId = tradeRes.active_trade.session_id;
+              ui.showPlayerTrade(tradeRes.active_trade);
+            } else if (tradeRes?.error) {
+              ui.showToast(tradeRes.error, "warning", 2400);
+            }
+            return;
+          }
           const res = devTools.inspectVillageTarget(target.id);
           if (!res) return;
           if (res.inventory) {
             ui.updateInventory(res.inventory, res.current_weight);
           }
           if (res.target_merchant) {
-            ui.showNpcBarter(res.target_merchant, (recipeId) => {
+            const openMerchantBarter = (recipeId) => {
               const barterRes = devTools.executeVillageBarter(target.id, recipeId);
               if (barterRes?.inventory) {
                 ui.updateInventory(barterRes.inventory, barterRes.current_weight);
               }
               if (barterRes?.ok) {
                 ui.setWalkthroughStep("barter", true);
+                ui.showNpcBarter(res.target_merchant, openMerchantBarter);
               }
-            });
+            };
+            ui.showNpcBarter(res.target_merchant, openMerchantBarter);
           } else if (res.peer_message) {
             ui.appendVillageChatMessage(res.peer_message, world.localPlayerGuid);
             ui.showToast(`${res.peer_message.sender_name}: "${res.peer_message.text}"`, "info", 2400);
@@ -1412,6 +1492,9 @@ if (typeof window !== "undefined") {
         sendAsteroidInteraction(1, target.id, {
           target_guid: target.id ? toSafeGuid(target.id) : null,
         });
+      } else if (target.type === 1 && BigInt(target.id) !== BigInt(world.localPlayerGuid)) {
+        // Player-to-Player trade initiation (sub_opcode = 3: PlayerTradeStart)
+        sendVillageInteraction(3, target.id, { target_guid: toSafeGuid(target.id) });
       } else {
         sendVillageInteraction(1, target.id, { target_guid: toSafeGuid(target.id) });
       }
@@ -1680,22 +1763,17 @@ if (typeof window !== "undefined") {
         bindAsteroidCanvasPicking(activeRenderer);
       } else {
         activeRenderer = new WorldRenderer(container);
+        activeRenderer.isFreeCamEnabled = () => freeCam.enabled;
+        bindVillageCanvasPicking(activeRenderer);
         if (!controlsByMode.village) {
-          const groundControls = new PlayerControls();
-          groundControls.onCast(() => {
-            if (activeGameMode !== "village" || !transport.connected) return;
-            const targetId = nearestTarget ? nearestTarget.id : 0;
-            const pkt =
-              typeof world.wasm?.encode_interaction === "function"
-                ? world.wasm.encode_interaction(BigInt(targetId), 42)
-                : encodeInteraction(
-                    world.localPlayerGuid,
-                    targetId,
-                    42,
-                    new Uint8Array(0),
-                    INTERACTION_TYPES.ATTACK
-                  );
-            transport.sendStream(pkt);
+          const groundControls = new PlayerControls({
+            isInputBlocked: () => {
+              if (freeCam.enabled) return true;
+              if (welcomeModal && welcomeModal.style.display !== "none") return true;
+              if (ui.npcBarterModal && ui.npcBarterModal.style.display !== "none") return true;
+              if (ui.playerTradeModal && ui.playerTradeModal.style.display !== "none") return true;
+              return false;
+            },
           });
           controlsByMode.village = groundControls;
         }
@@ -1852,13 +1930,21 @@ if (typeof window !== "undefined") {
         return;
       }
 
+      if (res.data.error) {
+        if (pendingVillageBarter) {
+          pendingVillageBarter = false;
+        }
+        ui.showToast(res.data.error, "warning", 3000);
+      }
+
       const inv = res.data.inventory || res.data.player_inventory;
       const currentWeight = res.data.current_weight ?? inv?.current_weight;
       if (inv) {
         ui.updateInventory(inv, currentWeight);
-        if (pendingVillageBarter || res.data.barter_completed) {
+        if ((pendingVillageBarter || res.data.barter_completed) && !res.data.error) {
           pendingVillageBarter = false;
           ui.setWalkthroughStep("barter", true);
+          ui.showToast("Barter complete! Inventory updated.", "success", 2200);
         }
       }
 
@@ -1873,7 +1959,7 @@ if (typeof window !== "undefined") {
         });
       }
 
-      syncTradeModal(res.data, "");
+      syncTradeModal(res.data, "Trade completed! Items & gold swapped.");
     });
 
     // Network Packet Ingestion
@@ -2212,6 +2298,13 @@ if (typeof window !== "undefined") {
         });
       },
       onTradeOffer: (gold, items) => {
+        if (activeTradeSessionId == null) return;
+        if (devTools.sandboxEnabled && activeGameMode === "village") {
+          const res = devTools.handleVillageSandboxTradeOffer(activeTradeSessionId, gold, items);
+          if (res?.error) ui.showToast(res.error, "warning", 2400);
+          if (res?.active_trade) ui.showPlayerTrade(res.active_trade);
+          return;
+        }
         if (!transport.connected) return;
         if (activeGameMode === "asteroid") {
           sendAsteroidInteraction(5, nearestAsteroidTarget ? nearestAsteroidTarget.id : 0, {
@@ -2228,6 +2321,23 @@ if (typeof window !== "undefined") {
         }
       },
       onTradeAccept: () => {
+        if (activeTradeSessionId == null) return;
+        if (devTools.sandboxEnabled && activeGameMode === "village") {
+          const res = devTools.handleVillageSandboxTradeAccept(activeTradeSessionId);
+          if (res?.error) {
+            ui.showToast(res.error, "warning", 2400);
+            return;
+          }
+          if (res?.inventory) ui.updateInventory(res.inventory, res.current_weight);
+          if (res?.trade_completed) {
+            activeTradeSessionId = null;
+            ui.hidePlayerTrade();
+            ui.setWalkthroughStep("trade", true);
+          } else if (res?.active_trade) {
+            ui.showPlayerTrade(res.active_trade);
+          }
+          return;
+        }
         if (!transport.connected) return;
         if (activeGameMode === "asteroid") {
           sendAsteroidInteraction(6, nearestAsteroidTarget ? nearestAsteroidTarget.id : 0, {
@@ -2240,14 +2350,21 @@ if (typeof window !== "undefined") {
         }
       },
       onTradeCancel: () => {
+        const sid = activeTradeSessionId;
+        activeTradeSessionId = null;
+        if (sid == null) return;
+        if (devTools.sandboxEnabled && activeGameMode === "village") {
+          devTools.handleVillageSandboxTradeCancel(sid);
+          return;
+        }
         if (!transport.connected) return;
         if (activeGameMode === "asteroid") {
           sendAsteroidInteraction(7, nearestAsteroidTarget ? nearestAsteroidTarget.id : 0, {
-            session_id: activeTradeSessionId,
+            session_id: sid,
           });
         } else {
           sendVillageInteraction(6, nearestTarget ? nearestTarget.id : 0, {
-            session_id: activeTradeSessionId,
+            session_id: sid,
           });
         }
       },
@@ -2424,6 +2541,15 @@ if (typeof window !== "undefined") {
       }
       if (e.key === "Escape" && welcomeModal && welcomeModal.style.display !== "none") {
         hideWelcomeModal();
+        if (!transport.connected && !world.isAuthenticated && !devTools.sandboxEnabled) {
+          devTools.setSandboxEnabled(true, { silent: true });
+          if (activeGameMode === "village") {
+            const vState = devTools.seedVillageSandbox(world);
+            if (vState?.inventory) ui.updateInventory(vState.inventory, vState.current_weight);
+          }
+          updateDevToolsUi();
+          ui.showToast("Entered Offline Sandbox — click status pill anytime to connect live.", "info", 2800);
+        }
         return;
       }
       if ((e.key === "`" || e.code === "Backquote") && !e.repeat) {
@@ -2479,7 +2605,11 @@ if (typeof window !== "undefined") {
         freeCam.update(dt);
       } else if (activeControls) {
         if (controlDt > 0) {
-          activeControls.update(controlDt);
+          if (activeGameMode === "village") {
+            activeControls.update(controlDt, activeRenderer?.orbitYaw ?? 0);
+          } else {
+            activeControls.update(controlDt);
+          }
           if (isLiveMoveSynced) {
             moveDtSinceLastSend += controlDt;
           }
@@ -2501,8 +2631,8 @@ if (typeof window !== "undefined") {
               freeCam.position.y += freeCam.speed * dt;
             }
           } else if (activeControls) {
-            activeControls.yaw -= touchVec.x * (activeControls.turnSpeed ?? 2.4) * dt;
             if (activeGameMode === "asteroid") {
+              activeControls.yaw -= touchVec.x * (activeControls.turnSpeed ?? 2.4) * dt;
               const fwd = activeControls.getForwardVector?.() ?? {
                 x: Math.sin(activeControls.yaw),
                 y: 0,
@@ -2517,11 +2647,18 @@ if (typeof window !== "undefined") {
               if (touchVec.jumpBoost && activeControls.velocity) {
                 activeControls.velocity.y += accel * 0.5 * dt;
               }
-            } else if (touchVec.y !== 0) {
-              const cosY = Math.cos(activeControls.yaw);
-              const sinY = Math.sin(activeControls.yaw);
-              activeControls.position.x += sinY * touchVec.y * (activeControls.speed ?? 7.5) * dt;
-              activeControls.position.z += cosY * touchVec.y * (activeControls.speed ?? 7.5) * dt;
+            } else {
+              if (controlDt > 0 && typeof activeControls.applyCameraRelativeInput === "function") {
+                activeControls.applyCameraRelativeInput(
+                  touchVec.y,
+                  touchVec.x,
+                  controlDt,
+                  activeRenderer?.orbitYaw ?? 0
+                );
+              }
+              if (touchVec.jumpBoost) {
+                activeControls.triggerJump?.();
+              }
             }
           }
         }
@@ -2559,23 +2696,21 @@ if (typeof window !== "undefined") {
 
         nearestTarget = closest;
         if (nearestTarget) {
-          let targetName = `Entity #${nearestTarget.id}`;
-          let targetType = "Creature";
-          if (nearestTarget.type === 2) {
-            targetType = "Villager NPC";
-            targetName =
-              BigInt(nearestTarget.id) % 3n === 1n
-                ? "Blacksmith Ilmari"
-                : BigInt(nearestTarget.id) % 3n === 2n
-                ? "Herbalist Aino"
-                : "Elder Väinö";
-          } else if (nearestTarget.type === 1) {
-            targetType = "Player";
-            targetName = `Traveler #${nearestTarget.id}`;
-          }
-          ui.showTarget(targetName, targetType, nearestTarget.distance);
+          const info = resolveVillageEntityLabel(nearestTarget);
+          ui.showTarget(info.name, info.typeLabel, nearestTarget.distance);
+          activeRenderer?.setHighlightedTarget?.(String(nearestTarget.id));
         } else {
           ui.hideTarget();
+          activeRenderer?.setHighlightedTarget?.(null);
+        }
+
+        // Sync crisp 3D nameplates & distinct NPC outfits
+        for (const ent of world.entities.values()) {
+          const info = resolveVillageEntityLabel(ent);
+          activeRenderer?.setEntityLabel?.(String(ent.id), info.name, info.subtitle, {
+            role: info.variant,
+            variant: info.variant,
+          });
         }
       } else {
         const distToStation = Math.hypot(playerPos.x, playerPos.y, playerPos.z);
@@ -2692,6 +2827,22 @@ if (typeof window !== "undefined") {
         playerPos
       );
 
+      if (devTools.sandboxEnabled) {
+        ui.setConnectionPill("sandbox", "Offline Sandbox");
+      } else if (transport.connected && world.isAuthenticated) {
+        let onlinePlayers = 1;
+        for (const ent of world.entities.values()) {
+          if (ent.type === 1 && BigInt(ent.id) !== BigInt(world.localPlayerGuid)) {
+            onlinePlayers += 1;
+          }
+        }
+        ui.setConnectionPill("live", `Live · ${onlinePlayers} Online`);
+      } else if (welcomeJoinPending) {
+        ui.setConnectionPill("connecting", "Connecting...");
+      } else {
+        ui.setConnectionPill("offline", "Offline");
+      }
+
       const currentNodeId = resolveSpatialNodeId(playerPos);
       let migratedFrom = null;
       let migratedTo = null;
@@ -2782,7 +2933,18 @@ if (typeof window !== "undefined") {
     syncWelcomeGameCards(activeGameMode);
     btnWelcomeVillage?.addEventListener("click", () => selectWelcomeGameMode("village"));
     btnWelcomeAsteroid?.addEventListener("click", () => selectWelcomeGameMode("asteroid"));
-    btnCloseWelcome?.addEventListener("click", () => hideWelcomeModal());
+    btnCloseWelcome?.addEventListener("click", () => {
+      hideWelcomeModal();
+      if (!transport.connected && !world.isAuthenticated && !devTools.sandboxEnabled) {
+        enterOfflineSandbox(activeGameMode);
+      }
+    });
+    const btnConnectionPill = document.getElementById("btn-connection-pill");
+    btnConnectionPill?.addEventListener("click", () => {
+      if (welcomeModal) {
+        welcomeModal.style.display = "flex";
+      }
+    });
     btnWelcomePlaySandbox?.addEventListener("click", () => enterOfflineSandbox(activeGameMode));
     btnWelcomeJoinLive?.addEventListener("click", async () => {
       welcomeJoinPending = true;

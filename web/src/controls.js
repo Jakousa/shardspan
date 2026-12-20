@@ -18,10 +18,50 @@ const CODE_BINDINGS = {
 };
 
 /**
- * Keyboard and pointer controls for player character.
+ * Playable village plaza bounds matching the server world layout.
+ */
+export const VILLAGE_PLAZA_BOUNDS = {
+  minX: -35.0,
+  maxX: 35.0,
+  minZ: -35.0,
+  maxZ: 35.0,
+};
+
+/**
+ * Authoritative XZ AABBs for the 5 village structures.
+ * Mirrors `bootstrap_village_plugins_and_structures` in `crates/gameplay/src/village.rs`.
+ */
+export const VILLAGE_COLLIDERS = [
+  { name: "well", minX: -1.25, maxX: 1.25, minZ: -1.25, maxZ: 1.25 },
+  { name: "blacksmith", minX: -14.5, maxX: -9.5, minZ: -10.5, maxZ: -5.5 },
+  { name: "herbalist", minX: 10.0, maxX: 14.0, minZ: -10.0, maxZ: -6.0 },
+  { name: "house_west", minX: -21.0, maxX: -15.0, minZ: 7.0, maxZ: 13.0 },
+  { name: "house_east", minX: 15.0, maxX: 21.0, minZ: 7.0, maxZ: 13.0 },
+];
+
+function isEditableTarget(target) {
+  const tag = typeof target?.tagName === "string" ? target.tagName.toUpperCase() : "";
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    Boolean(target?.isContentEditable)
+  );
+}
+
+function shortestAngleDelta(from, to) {
+  let delta = (to - from) % (Math.PI * 2);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return delta;
+}
+
+/**
+ * Keyboard and pointer controls for player character with camera-relative
+ * movement, smooth facing, village wall-sliding collision, and local jump physics.
  */
 export class PlayerControls {
-  constructor() {
+  constructor(options = {}) {
     this.keys = {
       w: false,
       a: false,
@@ -35,11 +75,30 @@ export class PlayerControls {
     };
 
     this.position = { x: 0.0, y: 0.0, z: 5.0 };
-    this.yaw = 0.0;
+    this.yaw = Math.PI; // Face -Z into the village plaza toward the well & NPCs
     this.speed = 7.5; // units/sec (comfortable headroom below server 10.0 m/s cap)
-    this.turnSpeed = 2.5; // rad/sec
+    this.turnSpeed = 10.0; // rad/sec smooth facing interpolation rate
     this.sequence = 1;
     this.onCastCallback = null;
+
+    this.isInputBlocked =
+      typeof options.isInputBlocked === "function" ? options.isInputBlocked : null;
+    this.enableVillageCollision = options.enableVillageCollision ?? true;
+    this.playerRadius = options.playerRadius ?? 0.45;
+    this.plazaBounds = options.plazaBounds ?? VILLAGE_PLAZA_BOUNDS;
+    this.colliders = options.colliders ?? VILLAGE_COLLIDERS;
+
+    // Local jump arc state
+    this.jumpVelocity = 0.0;
+    this.jumpSpeed = 7.0;
+    this.gravity = 20.0;
+    this.isGrounded = true;
+    this.jumpOffset = 0.0;
+
+    // Smooth server reconciliation state
+    this._reconcileTarget = null;
+    this.reconcileSnapDistance = 2.5;
+    this.reconcileLerpRate = 12.0;
 
     if (typeof window !== "undefined") {
       this.initListeners();
@@ -47,20 +106,30 @@ export class PlayerControls {
   }
 
   setKeyState(e, pressed) {
-    const tag = typeof e?.target?.tagName === "string" ? e.target.tagName.toUpperCase() : "";
-    if (
-      pressed &&
-      (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e?.target?.isContentEditable)
-    ) {
-      return;
+    if (pressed) {
+      if (e?.ctrlKey || e?.metaKey || e?.altKey) {
+        return;
+      }
+      if (this.isInputBlocked?.()) {
+        return;
+      }
+      if (isEditableTarget(e?.target)) {
+        return;
+      }
     }
     const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
     const bound = KEY_BINDINGS[key] || CODE_BINDINGS[e?.code];
     if (bound) {
       this.keys[bound] = pressed;
     }
-    if (pressed && e?.code === "Space" && this.onCastCallback) {
-      this.onCastCallback();
+    if (e?.code === "Space" && pressed) {
+      e?.preventDefault?.();
+      if (!e?.repeat) {
+        this.triggerJump();
+        if (this.onCastCallback) {
+          this.onCastCallback();
+        }
+      }
     }
   }
 
@@ -72,6 +141,18 @@ export class PlayerControls {
     window.addEventListener("keyup", (e) => {
       this.setKeyState(e, false);
     });
+
+    window.addEventListener("blur", () => {
+      this.clearKeys();
+    });
+
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          this.clearKeys();
+        }
+      });
+    }
   }
 
   onCast(callback) {
@@ -85,27 +166,174 @@ export class PlayerControls {
   }
 
   /**
-   * Advances player position based on active keys and delta time.
+   * Starts a local jump arc when grounded.
+   * @returns {boolean} True if a jump was initiated.
    */
-  update(dt) {
-    // Yaw rotation with A/D and ArrowLeft/ArrowRight (E is reserved for Interact/Barter)
-    if (this.keys.a || this.keys.arrowLeft) this.yaw += this.turnSpeed * dt;
-    if (this.keys.d || this.keys.arrowRight) this.yaw -= this.turnSpeed * dt;
-
-    // Movement relative to facing direction (matches Three.js rotation.y = yaw with +Z nose)
-    let moveForward = 0.0;
-
-    if (this.keys.w || this.keys.arrowUp) moveForward += 1.0;
-    if (this.keys.s || this.keys.arrowDown) moveForward -= 1.0;
-
-    if (moveForward !== 0.0) {
-      const cos = Math.cos(this.yaw);
-      const sin = Math.sin(this.yaw);
-
-      // Forward vector: (+sin, +cos) in XZ plane matches group.rotation.y = yaw with nose at +Z
-      this.position.x += sin * moveForward * this.speed * dt;
-      this.position.z += cos * moveForward * this.speed * dt;
+  triggerJump() {
+    if (!this.isGrounded) {
+      return false;
     }
+    this.jumpVelocity = this.jumpSpeed;
+    this.isGrounded = false;
+    return true;
+  }
+
+  _stepJump(dt) {
+    if (this.isGrounded && this.jumpOffset === 0.0) {
+      return;
+    }
+    this.jumpVelocity -= this.gravity * dt;
+    this.jumpOffset += this.jumpVelocity * dt;
+    if (this.jumpOffset <= 0.0) {
+      this.jumpOffset = 0.0;
+      this.jumpVelocity = 0.0;
+      this.isGrounded = true;
+    }
+    this.position.y = this.jumpOffset;
+  }
+
+  _stepReconcile(dt) {
+    if (!this._reconcileTarget) {
+      return;
+    }
+    const alpha = Math.min(1.0, this.reconcileLerpRate * dt);
+    const dx = this._reconcileTarget.x - this.position.x;
+    const dz = this._reconcileTarget.z - this.position.z;
+    this.position.x += dx * alpha;
+    this.position.z += dz * alpha;
+
+    const preserveJumpY = !this.isGrounded && Math.abs(this._reconcileTarget.y) < 0.05;
+    if (!preserveJumpY) {
+      this.position.y += (this._reconcileTarget.y - this.position.y) * alpha;
+    }
+
+    const remainingXZ = Math.hypot(
+      this._reconcileTarget.x - this.position.x,
+      this._reconcileTarget.z - this.position.z
+    );
+    const remainingY = preserveJumpY ? 0.0 : Math.abs(this._reconcileTarget.y - this.position.y);
+    if (remainingXZ < 0.01 && remainingY < 0.01) {
+      this.position.x = this._reconcileTarget.x;
+      this.position.z = this._reconcileTarget.z;
+      if (!preserveJumpY) {
+        this.position.y = this._reconcileTarget.y;
+      }
+      this._reconcileTarget = null;
+    }
+  }
+
+  _hitsCollider(x, z, collider) {
+    const r = this.playerRadius;
+    return (
+      x > collider.minX - r &&
+      x < collider.maxX + r &&
+      z > collider.minZ - r &&
+      z < collider.maxZ + r
+    );
+  }
+
+  _resolveCollision(nextX, nextZ) {
+    const curX = this.position.x;
+    const curZ = this.position.z;
+    const r = this.playerRadius;
+
+    let resolvedX = Math.max(
+      this.plazaBounds.minX + r,
+      Math.min(this.plazaBounds.maxX - r, nextX)
+    );
+    for (const c of this.colliders) {
+      if (this._hitsCollider(resolvedX, curZ, c) && !this._hitsCollider(curX, curZ, c)) {
+        resolvedX = curX;
+        break;
+      }
+    }
+
+    let resolvedZ = Math.max(
+      this.plazaBounds.minZ + r,
+      Math.min(this.plazaBounds.maxZ - r, nextZ)
+    );
+    for (const c of this.colliders) {
+      if (this._hitsCollider(resolvedX, resolvedZ, c) && !this._hitsCollider(resolvedX, curZ, c)) {
+        resolvedZ = curZ;
+        break;
+      }
+    }
+
+    return { x: resolvedX, z: resolvedZ };
+  }
+
+  /**
+   * Applies camera-relative movement input in the XZ plane with optional
+   * axis-separated wall-sliding collision and smooth character facing.
+   *
+   * @param {number} forwardInput - Forward/backward axis in [-1, 1] (+1 = camera forward).
+   * @param {number} rightInput - Right/left strafe axis in [-1, 1] (+1 = camera right).
+   * @param {number} dt - Delta time in seconds.
+   * @param {number} [cameraYaw=0] - Active camera orbit yaw in radians.
+   * @returns {{ moveX: number, moveZ: number, moving: boolean }}
+   */
+  applyCameraRelativeInput(forwardInput, rightInput, dt, cameraYaw = 0) {
+    let fwd = Number.isFinite(forwardInput) ? forwardInput : 0.0;
+    let rgt = Number.isFinite(rightInput) ? rightInput : 0.0;
+    const mag = Math.hypot(fwd, rgt);
+    if (mag < 1e-4) {
+      return { moveX: 0.0, moveZ: 0.0, moving: false };
+    }
+    if (mag > 1.0) {
+      fwd /= mag;
+      rgt /= mag;
+    }
+
+    // Camera-relative basis vectors matching WorldRenderer orbitYaw
+    const sinCam = Math.sin(cameraYaw);
+    const cosCam = Math.cos(cameraYaw);
+    const fwdX = -sinCam;
+    const fwdZ = -cosCam;
+    const rightX = cosCam;
+    const rightZ = -sinCam;
+
+    const moveX = fwdX * fwd + rightX * rgt;
+    const moveZ = fwdZ * fwd + rightZ * rgt;
+
+    const step = this.speed * dt;
+    const nextX = this.position.x + moveX * step;
+    const nextZ = this.position.z + moveZ * step;
+
+    if (this.enableVillageCollision) {
+      const resolved = this._resolveCollision(nextX, nextZ);
+      this.position.x = resolved.x;
+      this.position.z = resolved.z;
+    } else {
+      this.position.x = nextX;
+      this.position.z = nextZ;
+    }
+
+    const targetYaw = Math.atan2(moveX, moveZ);
+    const yawDiff = shortestAngleDelta(this.yaw, targetYaw);
+    const turnAlpha = Math.min(1.0, this.turnSpeed * dt);
+    this.yaw += yawDiff * turnAlpha;
+
+    return { moveX, moveZ, moving: true };
+  }
+
+  /**
+   * Advances player position, smooth reconciliation, and jump arc using camera-relative input.
+   * @param {number} dt - Delta time in seconds.
+   * @param {number} [cameraYaw=0] - Active camera orbit yaw in radians.
+   */
+  update(dt, cameraYaw = 0) {
+    this._stepReconcile(dt);
+    this._stepJump(dt);
+
+    let forwardInput = 0.0;
+    let rightInput = 0.0;
+
+    if (this.keys.w || this.keys.arrowUp) forwardInput += 1.0;
+    if (this.keys.s || this.keys.arrowDown) forwardInput -= 1.0;
+    if (this.keys.d || this.keys.arrowRight) rightInput += 1.0;
+    if (this.keys.a || this.keys.arrowLeft) rightInput -= 1.0;
+
+    this.applyCameraRelativeInput(forwardInput, rightInput, dt, cameraYaw);
   }
 
   /**
@@ -125,15 +353,31 @@ export class PlayerControls {
     this.position.x = x;
     this.position.y = y;
     this.position.z = z;
+    this._reconcileTarget = null;
   }
 
   /**
    * Reconciles authoritative movement correction from server.
+   * Corrections under 2.5m lerp smoothly; larger corrections snap immediately.
+   * Preserves local jump height when the server reports ground y === 0 mid-jump.
    */
   reconcile(sequence, x, y, z) {
-    this.setPosition(x, y, z);
     if (this.sequence <= sequence) {
       this.sequence = sequence + 1;
+    }
+
+    const distXZ = Math.hypot(x - this.position.x, z - this.position.z);
+    const preserveJumpY = !this.isGrounded && Math.abs(y) < 0.05;
+
+    if (distXZ >= this.reconcileSnapDistance) {
+      this.position.x = x;
+      this.position.z = z;
+      if (!preserveJumpY) {
+        this.position.y = y;
+      }
+      this._reconcileTarget = null;
+    } else {
+      this._reconcileTarget = { x, y, z };
     }
   }
 }
@@ -166,7 +410,7 @@ const FREECAM_CODE_BINDINGS = {
  * migrations without moving the local player avatar.
  */
 export class FreeCamController {
-  constructor() {
+  constructor(options = {}) {
     this.enabled = false;
     this.position = { x: 0.0, y: 12.0, z: 22.0 };
     this.yaw = 0.0;
@@ -174,6 +418,8 @@ export class FreeCamController {
     this.speed = 18.0;
     this.boostMultiplier = 2.0;
     this.turnSpeed = 2.0;
+    this.isInputBlocked =
+      typeof options.isInputBlocked === "function" ? options.isInputBlocked : null;
     this.keys = {
       w: false,
       a: false,
@@ -191,17 +437,29 @@ export class FreeCamController {
     if (typeof window !== "undefined") {
       window.addEventListener("keydown", (e) => this.setKeyState(e, true));
       window.addEventListener("keyup", (e) => this.setKeyState(e, false));
+      window.addEventListener("blur", () => this.clearKeys());
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) {
+            this.clearKeys();
+          }
+        });
+      }
     }
   }
 
   setKeyState(e, pressed) {
     if (!this.enabled) return;
-    const tag = typeof e?.target?.tagName === "string" ? e.target.tagName.toUpperCase() : "";
-    if (
-      pressed &&
-      (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e?.target?.isContentEditable)
-    ) {
-      return;
+    if (pressed) {
+      if (e?.ctrlKey || e?.metaKey || e?.altKey) {
+        return;
+      }
+      if (this.isInputBlocked?.()) {
+        return;
+      }
+      if (isEditableTarget(e?.target)) {
+        return;
+      }
     }
     const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
     const bound = FREECAM_KEY_BINDINGS[key] || FREECAM_CODE_BINDINGS[e?.code];

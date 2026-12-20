@@ -50,8 +50,8 @@ impl ClientEntityReplica {
     pub fn from_entity_state(pkt: &EntityStatePacket) -> Self {
         let entity_type = extract_entity_type(pkt.entity_id);
         let mut attributes = HashMap::new();
-        attributes.insert(0, pkt.health);
-        attributes.insert(1, pkt.max_health);
+        attributes.insert(1, pkt.health);
+        attributes.insert(2, pkt.max_health);
 
         Self {
             entity_id: pkt.entity_id,
@@ -98,11 +98,11 @@ impl ClientEntityReplica {
         }
         if mask & delta_flags::MASK_HEALTH != 0 {
             self.health = delta.health;
-            self.attributes.insert(0, delta.health);
+            self.attributes.insert(1, delta.health);
         }
         if mask & delta_flags::MASK_MAX_HEALTH != 0 {
             self.max_health = delta.max_health;
-            self.attributes.insert(1, delta.max_health);
+            self.attributes.insert(2, delta.max_health);
         }
         if mask & delta_flags::MASK_STATE_FLAGS != 0 {
             self.state_flags = delta.state_flags;
@@ -113,9 +113,9 @@ impl ClientEntityReplica {
         if mask & delta_flags::MASK_ATTRIBUTES != 0 {
             for attr in &delta.attributes {
                 self.attributes.insert(attr.attribute_id, attr.value);
-                if attr.attribute_id == 0 {
+                if attr.attribute_id == 1 {
                     self.health = attr.value;
-                } else if attr.attribute_id == 1 {
+                } else if attr.attribute_id == 2 {
                     self.max_health = attr.value;
                 }
             }
@@ -183,13 +183,13 @@ mod tests {
         assert!((replica.position.2 - 19.0).abs() < 1e-4);
         assert_eq!(replica.health, 80);
         assert_eq!(replica.hp_percent(), 0.8);
-        assert_eq!(replica.get_attribute(0), Some(80));
+        assert_eq!(replica.get_attribute(1), Some(80));
     }
 
     #[test]
     fn test_replica_scalar_attributes_application() {
         let mut replica = ClientEntityReplica::new(42);
-        assert_eq!(replica.get_attribute(0), None);
+        assert_eq!(replica.get_attribute(1), None);
 
         let delta = EntityDeltaState {
             entity_id: 42,
@@ -205,7 +205,15 @@ mod tests {
             attributes: vec![
                 ScalarAttributeDelta {
                     attribute_id: 0,
+                    value: 999,
+                },
+                ScalarAttributeDelta {
+                    attribute_id: 1,
                     value: 75,
+                },
+                ScalarAttributeDelta {
+                    attribute_id: 2,
+                    value: 150,
                 },
                 ScalarAttributeDelta {
                     attribute_id: 10,
@@ -216,9 +224,33 @@ mod tests {
 
         replica.apply_delta(&delta);
         assert_eq!(replica.health, 75);
-        assert_eq!(replica.get_attribute(0), Some(75));
+        assert_eq!(replica.max_health, 150);
+        assert_eq!(replica.get_attribute(0), Some(999));
+        assert_eq!(replica.get_attribute(1), Some(75));
+        assert_eq!(replica.get_attribute(2), Some(150));
         assert_eq!(replica.get_attribute(10), Some(999));
         assert_eq!(replica.get_attribute(99), None);
+    }
+
+    #[test]
+    fn test_replica_from_entity_state_attribute_ids() {
+        let pkt = EntityStatePacket {
+            entity_id: 7,
+            position: shardspan_schema::client::Vec3::new(1.0, 2.0, 3.0),
+            velocity: shardspan_schema::client::Vec3::new(0.0, 0.0, 0.0),
+            yaw: 0.5,
+            pitch: 0.0,
+            health: 88,
+            max_health: 120,
+            state_flags: 0,
+            timestamp: 0,
+        };
+        let replica = ClientEntityReplica::from_entity_state(&pkt);
+        assert_eq!(replica.health, 88);
+        assert_eq!(replica.max_health, 120);
+        assert_eq!(replica.get_attribute(0), None);
+        assert_eq!(replica.get_attribute(1), Some(88));
+        assert_eq!(replica.get_attribute(2), Some(120));
     }
 
     #[test]

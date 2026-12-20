@@ -1,5 +1,9 @@
 import * as THREE from "three";
-import { disposeHierarchy } from "./renderer.js";
+import {
+  disposeHierarchy,
+  createHealthBarSprite,
+  updateHealthBarSprite,
+} from "./renderer.js";
 
 /**
  * Three.js World Object Renderer for Shardspan.
@@ -116,13 +120,15 @@ export class WorldObjectRenderer {
           : this.getMaterialForPrefab(prefabId);
       }
 
-      // Update health bar if present
+      // Update billboarded health bar (hidden when undamaged or non-destructible)
       if (group.userData.hpBar) {
-        if (hpPct >= 0.0) {
-          group.userData.hpBar.visible = true;
-          group.userData.hpBar.scale.x = Math.max(0.01, hpPct);
-        } else {
-          group.userData.hpBar.visible = false;
+        updateHealthBarSprite(group.userData.hpBar, hpPct);
+        if (group.userData.hpBar.visible) {
+          const safeSx = Math.abs(sx) > 0.001 ? Math.abs(sx) : 1.0;
+          const safeSy = Math.abs(sy) > 0.001 ? Math.abs(sy) : 1.0;
+          const baseW = group.userData.hpBarBaseW ?? 1.5;
+          const baseH = group.userData.hpBarBaseH ?? 0.22;
+          group.userData.hpBar.scale.set(baseW / safeSx, baseH / safeSy, 1);
         }
       }
     }
@@ -175,14 +181,15 @@ export class WorldObjectRenderer {
       group.userData.mesh = mesh;
     }
 
-    // Overhead health bar for destructible objects
-    const barGeo = new THREE.BoxGeometry(1.0, 0.08, 0.04);
-    const barMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
-    const hpBar = new THREE.Mesh(barGeo, barMat);
+    // Billboarded overhead health bar for destructible objects (compensated for group scale)
+    const hpBarBaseW = 1.5;
+    const hpBarBaseH = 0.22;
+    const hpBar = createHealthBarSprite({ scaleX: hpBarBaseW, scaleY: hpBarBaseH });
     hpBar.position.y = hpBarY;
-    hpBar.visible = false;
     group.add(hpBar);
     group.userData.hpBar = hpBar;
+    group.userData.hpBarBaseW = hpBarBaseW;
+    group.userData.hpBarBaseH = hpBarBaseH;
 
     return group;
   }

@@ -2102,7 +2102,7 @@ kbd {
 }
 
 /* Responsive Zero-Overlap HUD Rules */
-@media (max-width: 1180px) {
+@media (max-width: 1360px) {
   .game-mode-switcher {
     top: 10px;
     padding: 4px;
@@ -2138,8 +2138,8 @@ kbd {
   }
 
   .controls-hint {
-    width: min(380px, calc(50vw - 18px));
-    max-width: min(380px, calc(50vw - 18px));
+    width: min(320px, calc(50vw - 18px));
+    max-width: min(320px, calc(50vw - 18px));
   }
 }
 
@@ -2772,6 +2772,24 @@ body[data-touch="true"] .controls-hint {
     max-height: 76px;
   }
 
+  .village-hud-container .village-chat-panel {
+    position: static;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .village-hud-container #target-panel {
+    position: static;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    width: 100%;
+    min-width: 0;
+  }
+
   .walkthrough-actions {
     grid-template-columns: 1fr;
   }
@@ -2824,4 +2842,100 @@ body[data-touch="true"] .controls-hint {
     padding: 8px 10px;
     font-size: 11px;
   }
+}
+
+/* --- Village MMO Polish Additions --- */
+body[data-game-mode="village"] [data-asteroid-only="true"] {
+  display: none !important;
+}
+
+.connection-status-pill .connection-pill-dot {
+  background: #94a3b8;
+  box-shadow: 0 0 6px rgba(148, 163, 184, 0.5);
+}
+
+.connection-status-pill.live .connection-pill-dot {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+}
+
+.connection-status-pill.connecting .connection-pill-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+}
+
+.connection-status-pill.sandbox .connection-pill-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+}
+
+.controls-hint-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.controls-hint-toggle-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: var(--text-primary);
+}
+
+.controls-hint.is-collapsed {
+  width: auto !important;
+  max-width: none !important;
+  padding: 6px 10px !important;
+}
+
+.controls-hint.is-collapsed .controls-hint-body {
+  display: none;
+}
+
+.controls-hint.is-collapsed .hint-title {
+  margin-bottom: 0;
+  font-size: 11px;
+}
+
+.controls-hint:not(.is-collapsed) .controls-hint-header .hint-title {
+  margin-bottom: 4px;
+}
+
+/* Prominent bottom-center target prompt above chat in Village mode */
+.village-hud-container #target-panel {
+  position: fixed;
+  left: 50%;
+  bottom: 148px;
+  transform: translateX(-50%);
+  width: min(300px, calc(100vw - 360px));
+  min-width: 230px;
+  pointer-events: auto;
+  z-index: 18;
+  border-color: rgba(245, 158, 11, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 18px rgba(245, 158, 11, 0.18);
+  padding: 9px 12px;
+  margin: 0;
+}
+
+.barter-action-btn:disabled,
+#btn-trade-accept:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
+.barter-action-btn.is-unaffordable {
+  font-size: 10.5px;
+  background: rgba(71, 85, 105, 0.35);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
 }

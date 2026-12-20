@@ -34,11 +34,11 @@
     <div class="devtools-diagnostics font-mono" id="devtools-stats">Chunks: 0 | Ore: 0 | Mode: Live</div>
     <div class="devtools-grid">
       <button id="btn-devtools-sandbox" class="primary-btn devtools-btn" type="button">Sandbox: OFF</button>
-      <button id="btn-reload-chunks" class="primary-btn devtools-btn" type="button">Reload Chunks</button>
-      <button id="btn-teleport-asteroid" class="primary-btn devtools-btn" type="button">TP: Asteroid</button>
-      <button id="btn-teleport-station" class="primary-btn devtools-btn" type="button">TP: Station</button>
-      <button id="btn-teleport-pvp" class="primary-btn devtools-btn" type="button">TP: Patrol Zone</button>
-      <button id="btn-spawn-dummy" class="accept-btn devtools-btn" type="button">Spawn Shiny Dummy</button>
+      <button id="btn-reload-chunks" class="primary-btn devtools-btn" data-asteroid-only="true" type="button">Reload Chunks</button>
+      <button id="btn-teleport-asteroid" class="primary-btn devtools-btn" data-asteroid-only="true" type="button">TP: Asteroid</button>
+      <button id="btn-teleport-station" class="primary-btn devtools-btn" data-asteroid-only="true" type="button">TP: Station</button>
+      <button id="btn-teleport-pvp" class="primary-btn devtools-btn" data-asteroid-only="true" type="button">TP: Patrol Zone</button>
+      <button id="btn-spawn-dummy" class="accept-btn devtools-btn" data-asteroid-only="true" type="button">Spawn Shiny Dummy</button>
       <button id="btn-reset-sandbox" class="danger-btn devtools-btn" type="button">Reset Sandbox</button>
     </div>
   </div>
@@ -71,6 +71,15 @@
         <span class="xray-pill-dot freecam-pill-dot" id="freecam-pill-dot" aria-hidden="true"></span>
         <span id="freecam-pill-label" class="xray-pill-label">Free-Cam</span>
         <kbd class="xray-pill-kbd">F</kbd>
+      </button>
+      <button
+        id="btn-connection-pill"
+        class="xray-toggle-pill connection-status-pill offline"
+        type="button"
+        title="Connection status — click to switch mode or reconnect"
+      >
+        <span class="xray-pill-dot connection-pill-dot" id="connection-pill-dot" aria-hidden="true"></span>
+        <span id="connection-pill-label" class="xray-pill-label">Offline</span>
       </button>
     </div>
 
@@ -153,16 +162,28 @@
       </div>
     </div>
 
-    <div id="controls-hint" class="hud-panel controls-hint">
-      <div id="controls-hint-title" class="hint-title">Village &amp; Barter Controls</div>
-      <div id="controls-hint-grid" class="hint-grid">
-        <div class="hint-item"><span class="hint-keys"><kbd>WASD</kbd> / <kbd>Arrows</kbd></span> Move &amp; Turn</div>
-        <div class="hint-item"><span class="hint-keys"><kbd>Drag</kbd> / <kbd>Wheel</kbd></span> Orbit &amp; Zoom</div>
-        <div class="hint-item"><span class="hint-keys"><kbd>E</kbd></span> Talk / Barter / Trade</div>
-        <div class="hint-item"><span class="hint-keys"><kbd>Space</kbd></span> Action / Cast</div>
-        <div class="hint-item"><span class="hint-keys"><kbd>Enter</kbd></span> Chat (/shout)</div>
+    <div id="controls-hint" class="hud-panel controls-hint is-collapsed">
+      <div class="controls-hint-header">
+        <div id="controls-hint-title" class="hint-title">Village Controls</div>
+        <button
+          id="btn-toggle-controls-hint"
+          class="close-btn controls-hint-toggle-btn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="controls-hint-body"
+          title="Toggle controls guide"
+        >?</button>
       </div>
-      <div id="controls-hint-subtext" class="hint-subtext">Approach a Villager or Traveler (&le;5m) and press <kbd>E</kbd> to barter or trade.</div>
+      <div id="controls-hint-body" class="controls-hint-body">
+        <div id="controls-hint-grid" class="hint-grid">
+          <div class="hint-item"><span class="hint-keys"><kbd>WASD</kbd> / <kbd>Arrows</kbd></span> Move</div>
+          <div class="hint-item"><span class="hint-keys"><kbd>Drag</kbd> / <kbd>Wheel</kbd></span> Orbit &amp; Zoom</div>
+          <div class="hint-item"><span class="hint-keys"><kbd>E</kbd> / <kbd>Click</kbd></span> Barter / Trade</div>
+          <div class="hint-item"><span class="hint-keys"><kbd>Space</kbd></span> Jump</div>
+          <div class="hint-item"><span class="hint-keys"><kbd>Enter</kbd></span> Chat (/shout)</div>
+        </div>
+        <div id="controls-hint-subtext" class="hint-subtext">Approach or click a Villager or Traveler (&le;5m) and press <kbd>E</kbd>.</div>
+      </div>
     </div>
   </div>
 
@@ -409,7 +430,7 @@
       <div id="trade-status-msg" class="trade-status-msg">Waiting for trade offer...</div>
       <div class="modal-footer">
         <button id="btn-trade-offer" class="primary-btn" type="button">Submit Offer</button>
-        <button id="btn-trade-accept" class="accept-btn" type="button">Lock &amp; Accept</button>
+        <button id="btn-trade-accept" class="accept-btn" type="button">Lock Offer</button>
         <button id="btn-trade-cancel" class="danger-btn" type="button">Cancel Trade</button>
       </div>
     </div>
@@ -451,8 +472,8 @@
 
       <div class="welcome-actions">
         <button id="btn-welcome-join-live" class="primary-btn welcome-action-btn" type="button">
-          <span class="welcome-action-title">Join Live Public Cluster</span>
-          <span class="welcome-action-sub">HTTP/3 WebTransport &rarr; WSS Fallback</span>
+          <span class="welcome-action-title">Join Live Public Server</span>
+          <span class="welcome-action-sub">Real-time multiplayer cluster</span>
         </button>
         <button id="btn-welcome-play-sandbox" class="accept-btn welcome-action-btn" type="button">
           <span class="welcome-action-title">Play Instant Offline Sandbox</span>
