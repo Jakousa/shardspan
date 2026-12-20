@@ -172,6 +172,34 @@ describe("PlayerControls", () => {
     expect(controls.sequence).toBe(11);
   });
 
+  it("blends small (< 2.5m) reconciliation offsets smoothly without rubber-banding while moving", () => {
+    // 1. Standing still: converges cleanly to correction target and clears _reconcileOffset
+    const idleControls = new PlayerControls();
+    idleControls.setPosition(0.0, 0.0, 5.0);
+    idleControls.reconcile(2, 1.0, 0.0, 6.0);
+    expect(idleControls._reconcileOffset).not.toBeNull();
+    for (let i = 0; i < 20; i++) {
+      idleControls.update(0.05, 0);
+    }
+    expect(idleControls.position.x).toBeCloseTo(1.0, 2);
+    expect(idleControls.position.y).toBeCloseTo(0.0, 2);
+    expect(idleControls.position.z).toBeCloseTo(6.0, 2);
+    expect(idleControls._reconcileOffset).toBeNull();
+
+    // 2. Holding W: offset decays to null while player continues moving freely in -Z
+    const movingControls = new PlayerControls();
+    movingControls.setPosition(0.0, 0.0, 5.0);
+    movingControls.reconcile(2, 1.0, 0.0, 6.0);
+    movingControls.keys.w = true;
+    for (let i = 0; i < 20; i++) {
+      movingControls.update(0.05, 0);
+    }
+    expect(movingControls._reconcileOffset).toBeNull();
+    expect(movingControls.position.x).toBeCloseTo(1.0, 2);
+    // Expected Z ≈ 6.0 - (7.5 * 20 * 0.05) = -1.5 (well beyond 3.0m from 6.0)
+    expect(movingControls.position.z).toBeLessThan(3.0);
+  });
+
   it("strafes and smoothly turns yaw with A/D and ArrowLeft/ArrowRight keys and increments sequence monotonically", () => {
     const controls = new PlayerControls();
     expect(controls.yaw).toBeCloseTo(Math.PI, 5);
