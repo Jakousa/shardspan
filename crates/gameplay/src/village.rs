@@ -131,6 +131,19 @@ impl HookHandler for PlayerStarterKitHook {
             if entity.entity_type() == EntityType::Player {
                 if let Some(ent) = entities.get_mut_by_guid(*entity) {
                     if ent.get_component::<InventoryComponent>().is_none() {
+                        if (ent.position.0 - 0.0).abs() < f32::EPSILON
+                            && (ent.position.1 - 0.0).abs() < f32::EPSILON
+                            && (ent.position.2 - 5.0).abs() < f32::EPSILON
+                        {
+                            let seq = entity.raw() & 0xffff_ffff;
+                            let angle = ((seq % 8) as f32) * std::f32::consts::FRAC_PI_4;
+                            const SPAWN_RING_RADIUS: f32 = 1.4;
+                            ent.position = (
+                                angle.cos() * SPAWN_RING_RADIUS,
+                                0.0,
+                                5.0 + angle.sin() * SPAWN_RING_RADIUS,
+                            );
+                        }
                         let mut inv = InventoryComponent::new(12, 100.0).with_currency(50);
                         let _ = inv.add_item(ItemStack::new(1001, "Iron Ore", 3, 2.0));
                         let _ = inv.add_item(ItemStack::new(1002, "Wild Herbs", 5, 0.5));

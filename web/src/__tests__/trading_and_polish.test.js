@@ -734,8 +734,10 @@ describe("3D Renderer Mesh Invariants & GPU Resource Cleanup", () => {
     expect(remoteShip.userData.auraHalo).toBeDefined();
     expect(remoteShip.userData.auraLight).toBeDefined();
     expect(remoteShip.userData.hpBar).toBeDefined();
+    expect(remoteShip.userData.hpBar.isSprite).toBe(true);
+    expect(remoteShip.userData.hpBar.visible).toBe(true);
+    expect(remoteShip.userData.hpBar.userData._lastQuantizedHp).toBe(65);
     expect(extractShininessTier(remoteShip.userData.stateFlags)).toBe(180);
-    expect(remoteShip.userData.hpBar.scale.x).toBeCloseTo(0.65, 4);
 
     const voxelClient = new AsteroidVoxelClient();
     const voxels = new Uint16Array(CHUNK_VOXELS);

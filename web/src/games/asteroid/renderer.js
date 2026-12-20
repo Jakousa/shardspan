@@ -2,7 +2,11 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { disposeHierarchy } from "../../renderer.js";
+import {
+  createHealthBarSprite,
+  disposeHierarchy,
+  updateHealthBarSprite,
+} from "../../renderer.js";
 import { getSoundscapeEngine } from "../../audio.js";
 import { CHUNK_SIZE, VOXEL_VOID_CRYSTAL, chunkKey, getVoxelMaterialInfo } from "./voxel_client.js";
 
@@ -99,6 +103,116 @@ function applyBeaconState(group, props) {
   }
 }
 
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function disposeSprite(sprite) {
+  if (!sprite) return;
+  if (sprite.parent) {
+    sprite.parent.remove(sprite);
+  }
+  const tex = sprite.userData?._spriteTex ?? sprite.material?.map;
+  if (tex && typeof tex.dispose === "function") {
+    tex.dispose();
+  }
+  if (sprite.material && typeof sprite.material.dispose === "function") {
+    sprite.material.dispose();
+  }
+  if (sprite.userData) {
+    sprite.userData._spriteTex = null;
+  }
+}
+
+function createShipNameplateSprite(id, entityType = 1) {
+  const seq = String(BigInt(id) & 0xffffffffn);
+  const isDrone = entityType === 2;
+  const label = isDrone ? `Rogue Drone #${seq}` : `Pilot #${seq}`;
+
+  const bgColor = isDrone ? "rgba(42, 10, 16, 0.82)" : "rgba(12, 24, 42, 0.78)";
+  const borderColor = isDrone ? "rgba(248, 113, 113, 0.78)" : "rgba(56, 189, 248, 0.72)";
+  const textColor = isDrone ? "#fca5a5" : "#bae6fd";
+  const accentColor = isDrone ? "#f59e0b" : "#38bdf8";
+
+  let tex = null;
+  let aspect = 5.0;
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    try {
+      const canvas = document.createElement("canvas");
+      const width = 384;
+      const height = 64;
+      canvas.width = width;
+      canvas.height = height;
+      aspect = width / height;
+      const ctx = canvas.getContext?.("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, width, height);
+        ctx.font = "700 26px system-ui, -apple-system, sans-serif";
+        const textW = ctx.measureText(label).width;
+        const pillW = Math.min(width - 8, Math.max(120, textW + 44));
+        const pillH = 44;
+        const pillX = (width - pillW) / 2;
+        const pillY = (height - pillH) / 2;
+
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 12);
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = borderColor;
+        ctx.stroke();
+
+        // Status indicator dot
+        ctx.beginPath();
+        ctx.arc(pillX + 16, height / 2, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = accentColor;
+        ctx.fill();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(2, 6, 23, 0.9)";
+        ctx.strokeText(label, width / 2 + 6, height / 2 + 1);
+        ctx.fillStyle = textColor;
+        ctx.fillText(label, width / 2 + 6, height / 2 + 1);
+
+        tex = new THREE.CanvasTexture(canvas);
+        if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        }
+      }
+    } catch {
+      tex = null;
+    }
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    color: tex ? 0xffffff : isDrone ? 0xf87171 : 0x7dd3fc,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  const scaleY = 0.52;
+  sprite.scale.set(scaleY * aspect, scaleY, 1);
+  sprite.position.y = 2.65;
+  sprite.renderOrder = 11;
+  sprite.userData._spriteTex = tex;
+  sprite.userData.label = label;
+  return sprite;
+}
+
 function createDeltaWingGeometry() {
   const shape = new THREE.Shape();
   shape.moveTo(0, 0.68);
@@ -173,7 +287,7 @@ export class AsteroidRenderer {
     this.scene.add(this.voxelHighlightMesh);
 
     // Camera mode & cockpit/orbit state around the active ship
-    this.cameraMode = "cockpit";
+    this.cameraMode = "orbit";
     this.cockpitLookYaw = 0.0;
     this.cockpitLookPitch = 0.0;
     this.orbitYaw = 0.0;
@@ -592,6 +706,7 @@ export class AsteroidRenderer {
     if (!canvas) return;
 
     canvas.addEventListener("pointerdown", (e) => {
+      if (this.isFreeCamEnabled?.()) return;
       if (e.target && e.target.closest && e.target.closest("#hud-overlay, #asteroid-hud, .modal-overlay, #game-mode-switcher")) {
         return;
       }
@@ -603,6 +718,7 @@ export class AsteroidRenderer {
     });
 
     canvas.addEventListener("pointermove", (e) => {
+      if (this.isFreeCamEnabled?.()) return;
       if (!this.isDragging) return;
       const dx = e.clientX - this.previousPointerPosition.x;
       const dy = e.clientY - this.previousPointerPosition.y;
@@ -640,6 +756,9 @@ export class AsteroidRenderer {
 
     canvas.addEventListener("pointerup", stopDrag);
     canvas.addEventListener("pointercancel", stopDrag);
+    canvas.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+    });
 
     canvas.addEventListener(
       "wheel",
@@ -659,24 +778,30 @@ export class AsteroidRenderer {
   /**
    * Creates a 3D spacecraft mesh with dynamic shininess hull material and aura light.
    */
-  createShipMesh(isLocalPlayer, stateFlags = 0) {
+  createShipMesh(isLocalPlayer, stateFlags = 0, entityType = 1) {
     const group = new THREE.Group();
     group.rotation.order = "YXZ";
 
+    const isDrone = !isLocalPlayer && entityType === 2;
     const props = computeShipShaderProps(stateFlags);
-    const baseColor = isLocalPlayer ? 0x3b82f6 : 0x10b981;
-    const thrusterHex = isLocalPlayer ? 0x38bdf8 : 0x34d399;
+    const baseColor = isLocalPlayer ? 0x3b82f6 : isDrone ? 0x3b0a14 : 0x10b981;
+    const trimColor = isDrone ? 0x18181b : 0x1e293b;
+    const thrusterHex = isLocalPlayer ? 0x38bdf8 : isDrone ? 0xef4444 : 0x34d399;
+    const thrusterCoreHex = isDrone ? 0xfca5a5 : 0xe0f2fe;
+    const canopyColor = isDrone ? 0xef4444 : 0x38bdf8;
+    const canopyEmissive = isDrone ? 0x991b1b : 0x0284c7;
+    const emitterColor = isDrone ? 0xf97316 : 0x22d3ee;
 
     const hullMat = new THREE.MeshStandardMaterial({
       color: baseColor,
       metalness: props.metalness,
       roughness: props.roughness,
-      emissive: props.emissiveColor,
-      emissiveIntensity: props.emissiveIntensity,
+      emissive: isDrone && props.tier === 0 ? 0x7f1d1d : props.emissiveColor,
+      emissiveIntensity: isDrone && props.tier === 0 ? 0.35 : props.emissiveIntensity,
     });
 
     const trimMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
+      color: trimColor,
       metalness: 0.78,
       roughness: 0.35,
     });
@@ -705,9 +830,9 @@ export class AsteroidRenderer {
     // Tinted glass cockpit canopy + metallic frame arches
     const canopyGeo = new THREE.SphereGeometry(0.38, 14, 10);
     const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.7,
+      color: canopyColor,
+      emissive: canopyEmissive,
+      emissiveIntensity: isDrone ? 0.95 : 0.7,
       roughness: 0.08,
       metalness: 0.92,
     });
@@ -736,8 +861,8 @@ export class AsteroidRenderer {
     // Symmetric wingtip fins, dual rear engine nacelles with glowing thruster cones,
     // and forward mining/laser emitter pods
     const thrusterCones = [];
-    const emitterCrystalMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
-    const thrusterCoreMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, toneMapped: false });
+    const emitterCrystalMat = new THREE.MeshBasicMaterial({ color: emitterColor });
+    const thrusterCoreMat = new THREE.MeshBasicMaterial({ color: thrusterCoreHex, toneMapped: false });
 
     for (const sideSign of [-1, 1]) {
       // Canted wingtip stabilizer fin
@@ -783,7 +908,7 @@ export class AsteroidRenderer {
       group.add(outerCone);
 
       const innerConeMat = new THREE.MeshBasicMaterial({
-        color: 0xe0f2fe,
+        color: thrusterCoreHex,
         transparent: true,
         opacity: 0.92,
         toneMapped: false,
@@ -884,10 +1009,8 @@ export class AsteroidRenderer {
     );
     group.add(auraLight);
 
-    // Overhead hull integrity bar
-    const hpGeo = new THREE.BoxGeometry(2.0, 0.14, 0.08);
-    const hpMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-    const hpBar = new THREE.Mesh(hpGeo, hpMat);
+    // Overhead billboarded hull integrity bar (hidden when full >= 0.999 or < 0)
+    const hpBar = createHealthBarSprite({ scaleX: 2.2, scaleY: 0.3 });
     hpBar.position.y = 2.0;
     group.add(hpBar);
 
@@ -895,6 +1018,9 @@ export class AsteroidRenderer {
     group.userData.auraHalo = auraHalo;
     group.userData.auraLight = auraLight;
     group.userData.hpBar = hpBar;
+    group.userData.nameplate = null;
+    group.userData.entityType = entityType;
+    group.userData.isDrone = isDrone;
     group.userData.shininessTier = props.tier;
     group.userData.stateFlags = stateFlags;
     group.userData.thrusterCones = thrusterCones;
@@ -1003,10 +1129,18 @@ export class AsteroidRenderer {
         hpPct = meta.hpPct;
       }
 
+      const rawEntityType = renderBuffer[offset + 8];
+      const entityType =
+        meta?.entityType !== undefined && meta?.entityType !== null
+          ? Number(meta.entityType)
+          : Number.isFinite(rawEntityType) && rawEntityType > 0
+            ? Math.round(rawEntityType)
+            : 1;
+
       let group = this.entities.get(guid);
       const nextTier = extractShininessTier(stateFlags);
       if (!group) {
-        group = this.createShipMesh(isLocal, stateFlags);
+        group = this.createShipMesh(isLocal, stateFlags, entityType);
         group.userData.guid = guid;
         group.userData._lastShininessTier = nextTier;
         this.entities.set(guid, group);
@@ -1023,6 +1157,22 @@ export class AsteroidRenderer {
         }
         group.userData._lastShininessTier = nextTier;
       }
+
+      if (!isLocal) {
+        if (!group.userData.nameplate || group.userData.entityType !== entityType) {
+          if (group.userData.nameplate) {
+            disposeSprite(group.userData.nameplate);
+            group.userData.nameplate = null;
+          }
+          const nameplate = createShipNameplateSprite(guid, entityType);
+          group.add(nameplate);
+          group.userData.nameplate = nameplate;
+        }
+      } else if (group.userData.nameplate) {
+        disposeSprite(group.userData.nameplate);
+        group.userData.nameplate = null;
+      }
+      group.userData.entityType = entityType;
 
       group.userData.isLocal = isLocal;
       group.visible = !(isLocal && this.cameraMode === "cockpit");
@@ -1093,29 +1243,31 @@ export class AsteroidRenderer {
       }
       group.userData._prevSyncTime = now;
 
-      const clampedHp = Math.max(0.01, Math.min(1.0, hpPct));
-      const prevHp = group.userData._lastHpPct;
-      if (typeof prevHp === "number" && clampedHp < prevHp - 0.01) {
-        const dropPct = Math.max(1, Math.round((prevHp - clampedHp) * 100));
-        this.spawnFloatingSprite({ x, y: y + 2.3, z }, `-${dropPct}%`, "#ef4444");
-        this.audio?.playHullHit?.();
-        if (isLocal) {
-          this.triggerCameraRecoil(0.24, 160);
+      if (Number.isFinite(hpPct) && hpPct >= 0) {
+        const clampedHp = Math.max(0.01, Math.min(1.0, hpPct));
+        const prevHp = group.userData._lastHpPct;
+        if (typeof prevHp === "number" && clampedHp < prevHp - 0.01) {
+          const dropPct = Math.max(1, Math.round((prevHp - clampedHp) * 100));
+          this.spawnFloatingSprite({ x, y: y + 2.3, z }, `-${dropPct}%`, "#ef4444");
+          this.audio?.playHullHit?.();
+          if (isLocal) {
+            this.triggerCameraRecoil(0.24, 160);
+          }
         }
+        group.userData._lastHpPct = clampedHp;
       }
-      group.userData._lastHpPct = clampedHp;
 
       if (group.userData.hpBar) {
-        group.userData.hpBar.scale.x = clampedHp;
-        if (group.userData.hpBar.material?.color) {
-          const hpColor = clampedHp > 0.5 ? 0x22c55e : clampedHp > 0.25 ? 0xf59e0b : 0xef4444;
-          group.userData.hpBar.material.color.setHex(hpColor);
-        }
+        updateHealthBarSprite(group.userData.hpBar, hpPct);
       }
     }
 
     for (const [guid, mesh] of this.entities.entries()) {
       if (!activeGuids.has(guid)) {
+        if (mesh.userData?.nameplate) {
+          disposeSprite(mesh.userData.nameplate);
+          mesh.userData.nameplate = null;
+        }
         this.scene.remove(mesh);
         disposeHierarchy(mesh);
         this.entities.delete(guid);
@@ -1588,12 +1740,6 @@ export class AsteroidRenderer {
       roughness: 0.25,
       metalness: 0.3,
     });
-    const reticleMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-    });
 
     // Lower angled metallic dashboard cowling
     const dashGeo = new THREE.BoxGeometry(0.92, 0.16, 0.34);
@@ -1626,12 +1772,6 @@ export class AsteroidRenderer {
     rightBar.position.set(0.24, -0.255, -0.49);
     rightBar.rotation.x = 0.28;
     rig.add(rightBar);
-
-    // Subtle center targeting ring
-    const ringGeo = new THREE.RingGeometry(0.052, 0.058, 32);
-    const ringMesh = new THREE.Mesh(ringGeo, reticleMat);
-    ringMesh.position.set(0, 0.0, -0.85);
-    rig.add(ringMesh);
 
     // Left & right angled canopy frame struts (center 70%+ viewport unobstructed)
     const strutGeo = new THREE.BoxGeometry(0.042, 0.82, 0.05);
@@ -2021,6 +2161,10 @@ export class AsteroidRenderer {
 
   clear() {
     for (const mesh of this.entities.values()) {
+      if (mesh.userData?.nameplate) {
+        disposeSprite(mesh.userData.nameplate);
+        mesh.userData.nameplate = null;
+      }
       this.scene.remove(mesh);
       disposeHierarchy(mesh);
     }

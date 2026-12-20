@@ -310,7 +310,11 @@ test.describe("Shardspan Web Inspector E2E", () => {
     await page.waitForTimeout(300);
     await assertWebGLCanvasReady(page);
     await expect(page.locator("#asteroid-hud")).toBeVisible();
+    await expect(page.locator("#asteroid-reticle")).toBeHidden();
+    await page.click("#btn-toggle-asteroid-cam");
     await expect(page.locator("#asteroid-reticle")).toBeVisible();
+    await page.click("#btn-toggle-asteroid-cam");
+    await expect(page.locator("#asteroid-reticle")).toBeHidden();
     await expect(page.locator("#village-hud")).toBeHidden();
     await expect(page.locator("#btn-mode-asteroid")).toHaveClass(/active/);
     await expect(page.locator("#btn-mode-village")).not.toHaveClass(/active/);
@@ -360,7 +364,11 @@ test.describe("Shardspan Web Inspector E2E", () => {
     // Switch Village -> Asteroid
     await page.click("#btn-mode-asteroid");
     await expect(page.locator("#asteroid-hud")).toBeVisible();
+    await expect(page.locator("#asteroid-reticle")).toBeHidden();
+    await page.click("#btn-toggle-asteroid-cam");
     await expect(page.locator("#asteroid-reticle")).toBeVisible();
+    await page.click("#btn-toggle-asteroid-cam");
+    await expect(page.locator("#asteroid-reticle")).toBeHidden();
     await expect(page.locator("#village-hud")).toBeHidden();
     await expect(page.locator("#btn-mode-asteroid")).toHaveClass(/active/);
     await expect(page.locator("#btn-mode-village")).not.toHaveClass(/active/);

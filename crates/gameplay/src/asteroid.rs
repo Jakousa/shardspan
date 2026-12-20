@@ -22,8 +22,8 @@ use shardspan_core::guid::{EntityType, Guid};
 use shardspan_core::hook::{Event, EventContext, HookHandler};
 use shardspan_core::octree::{BoundingBox3D, Octree};
 use shardspan_core::plugin::{
-    GameplayPlugin, ModularPacketHandler, PacketHandlerError, PluginContext, TickContext,
-    TickSystem,
+    EventQueue, GameplayPlugin, ModularPacketHandler, OutboundModuleMessage, OutboundModuleTarget,
+    PacketHandlerError, PluginContext, TickContext, TickSystem,
 };
 use shardspan_core::world::{world_object_flags, Transform3D, WorldObject};
 use shardspan_core::{Entity, EntityStore};
@@ -908,21 +908,36 @@ impl AsteroidPacketHandler {
         caller_guid: Guid,
         req: PlayerTradeOfferRequest,
         entities: &EntityStore,
-    ) -> Result<AsteroidSectorStateResponse, PacketHandlerError> {
+        events: Option<&mut EventQueue>,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        let trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
         let caller = entities
             .get_by_guid(caller_guid)
             .ok_or(PacketHandlerError::EntityNotFound(caller_guid))?;
-        let caller_inv = caller
-            .get_component::<InventoryComponent>()
-            .ok_or_else(|| {
-                PacketHandlerError::Custom("Caller entity has no InventoryComponent".to_string())
-            })?;
+        let caller_inv = match caller.get_component::<InventoryComponent>() {
+            Some(inv) => inv,
+            None => {
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    "Caller entity has no InventoryComponent",
+                );
+            }
+        };
 
         if req.currency > caller_inv.currency {
-            return Err(PacketHandlerError::Custom(format!(
-                "Insufficient currency for trade offer (offered {}, current {})",
-                req.currency, caller_inv.currency
-            )));
+            return Self::error_response(
+                caller_guid,
+                entities,
+                &trade_mgr,
+                None,
+                format!(
+                    "Insufficient currency for trade offer (offered {}, current {})",
+                    req.currency, caller_inv.currency
+                ),
+            );
         }
 
         let mut canonical_items = Vec::with_capacity(req.items.len());
@@ -930,27 +945,41 @@ impl AsteroidPacketHandler {
 
         for item in req.items {
             if item.quantity == 0 {
-                return Err(PacketHandlerError::Custom(
-                    "Offered item quantity must be greater than zero".to_string(),
-                ));
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    "Offered item quantity must be greater than zero",
+                );
             }
             if !item.unit_weight.is_finite() || item.unit_weight < 0.0 {
-                return Err(PacketHandlerError::Custom(
-                    "Invalid item unit weight in trade offer".to_string(),
-                ));
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    "Invalid item unit weight in trade offer",
+                );
             }
 
-            let canonical_slot = caller_inv
+            let canonical_slot = match caller_inv
                 .slots
                 .iter()
                 .flatten()
                 .find(|s| s.item_id == item.item_id)
-                .ok_or_else(|| {
-                    PacketHandlerError::Custom(format!(
-                        "Offered item {} not found in inventory",
-                        item.item_id
-                    ))
-                })?;
+            {
+                Some(slot) => slot,
+                None => {
+                    return Self::error_response(
+                        caller_guid,
+                        entities,
+                        &trade_mgr,
+                        None,
+                        format!("Offered item {} not found in inventory", item.item_id),
+                    );
+                }
+            };
 
             let canonical_stack = ItemStack::new(
                 item.item_id,
@@ -960,44 +989,76 @@ impl AsteroidPacketHandler {
             );
 
             if !test_inv.remove_item_stack(&canonical_stack) {
-                return Err(PacketHandlerError::Custom(format!(
-                    "Insufficient inventory quantity for item: {}",
-                    canonical_stack.name
-                )));
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    format!(
+                        "Insufficient inventory quantity for item: {}",
+                        canonical_stack.name
+                    ),
+                );
             }
 
             canonical_items.push(canonical_stack);
         }
 
+        drop(trade_mgr);
         let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
-        let session = trade_mgr.get_session_mut(req.session_id).ok_or_else(|| {
-            PacketHandlerError::Custom(format!("Active trade session {} not found", req.session_id))
-        })?;
+        let partner_guid = match trade_mgr.get_session_mut(req.session_id) {
+            Some(session) => {
+                if session.player_a != caller_guid && session.player_b != caller_guid {
+                    return Self::error_response(
+                        caller_guid,
+                        entities,
+                        &trade_mgr,
+                        None,
+                        "Caller is not a participant in this trade session",
+                    );
+                }
 
-        if session.player_a != caller_guid && session.player_b != caller_guid {
-            return Err(PacketHandlerError::Custom(
-                "Caller is not a participant in this trade session".to_string(),
-            ));
-        }
+                if let Err(e) = session.set_offer(
+                    caller_guid,
+                    TradeOffer {
+                        items: canonical_items,
+                        currency: req.currency,
+                    },
+                ) {
+                    return Self::error_response(caller_guid, entities, &trade_mgr, None, e);
+                }
 
-        session
-            .set_offer(
-                caller_guid,
-                TradeOffer {
-                    items: canonical_items,
-                    currency: req.currency,
-                },
-            )
-            .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                if session.player_a == caller_guid {
+                    session.player_b
+                } else {
+                    session.player_a
+                }
+            }
+            None => {
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    format!("Active trade session {} not found", req.session_id),
+                );
+            }
+        };
 
-        Ok(build_asteroid_state_response(
-            caller_guid,
+        Self::push_partner_state(
+            events,
+            5,
+            partner_guid,
             entities,
             &trade_mgr,
             None,
             false,
             None,
-        ))
+        )?;
+
+        let json =
+            Self::encode_state_response(caller_guid, entities, &trade_mgr, None, false, None)?;
+        Ok(Some(json))
     }
 
     fn handle_trade_accept(
@@ -1005,62 +1066,357 @@ impl AsteroidPacketHandler {
         caller_guid: Guid,
         req: PlayerTradeSessionRequest,
         entities: &mut EntityStore,
-    ) -> Result<AsteroidSectorStateResponse, PacketHandlerError> {
+        events: Option<&mut EventQueue>,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
         let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
-        let both_accepted = {
-            let session = trade_mgr.get_session_mut(req.session_id).ok_or_else(|| {
-                PacketHandlerError::Custom(format!(
-                    "Active trade session {} not found",
-                    req.session_id
-                ))
-            })?;
+        let (partner_guid, both_accepted) = match trade_mgr.get_session_mut(req.session_id) {
+            Some(session) => {
+                if session.player_a != caller_guid && session.player_b != caller_guid {
+                    return Self::error_response(
+                        caller_guid,
+                        entities,
+                        &trade_mgr,
+                        None,
+                        "Caller is not a participant in this trade session",
+                    );
+                }
 
-            if session.player_a != caller_guid && session.player_b != caller_guid {
-                return Err(PacketHandlerError::Custom(
-                    "Caller is not a participant in this trade session".to_string(),
-                ));
+                let partner = if session.player_a == caller_guid {
+                    session.player_b
+                } else {
+                    session.player_a
+                };
+
+                let is_caller_locked = if caller_guid == session.player_a {
+                    session.locked_a
+                } else {
+                    session.locked_b
+                };
+
+                let accepted = if !is_caller_locked {
+                    if let Err(e) = session.lock(caller_guid) {
+                        return Self::error_response(caller_guid, entities, &trade_mgr, None, e);
+                    }
+                    false
+                } else {
+                    match session.accept(caller_guid) {
+                        Ok(both) => both,
+                        Err(e) => {
+                            return Self::error_response(
+                                caller_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                e,
+                            );
+                        }
+                    }
+                };
+                (partner, accepted)
             }
-
-            let is_caller_locked = if caller_guid == session.player_a {
-                session.locked_a
-            } else {
-                session.locked_b
-            };
-
-            if !is_caller_locked {
-                session
-                    .lock(caller_guid)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                false
-            } else {
-                session
-                    .accept(caller_guid)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?
+            None => {
+                return Self::error_response(
+                    caller_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    format!("Active trade session {} not found", req.session_id),
+                );
             }
         };
 
         let mut trade_completed = false;
+        let mut swap_error: Option<String> = None;
         if both_accepted {
-            let completed = trade_mgr
-                .execute_atomic_swap(req.session_id, entities)
-                .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-            if let Some(ent_a) = entities.get_mut_by_guid(completed.player_a) {
-                update_entity_shininess(ent_a);
+            match trade_mgr.execute_atomic_swap(req.session_id, entities) {
+                Ok(completed) => {
+                    if let Some(ent_a) = entities.get_mut_by_guid(completed.player_a) {
+                        update_entity_shininess(ent_a);
+                    }
+                    if let Some(ent_b) = entities.get_mut_by_guid(completed.player_b) {
+                        update_entity_shininess(ent_b);
+                    }
+                    trade_completed = true;
+                }
+                Err(e) => swap_error = Some(e.to_string()),
             }
-            if let Some(ent_b) = entities.get_mut_by_guid(completed.player_b) {
-                update_entity_shininess(ent_b);
-            }
-            trade_completed = true;
         }
 
-        Ok(build_asteroid_state_response(
+        Self::push_partner_state(
+            events,
+            6,
+            partner_guid,
+            entities,
+            &trade_mgr,
+            None,
+            trade_completed,
+            swap_error.clone(),
+        )?;
+
+        let json = Self::encode_state_response(
             caller_guid,
             entities,
             &trade_mgr,
             None,
             trade_completed,
-            None,
-        ))
+            swap_error,
+        )?;
+        Ok(Some(json))
+    }
+
+    fn encode_state_response(
+        caller_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        trade_completed: bool,
+        error: Option<String>,
+    ) -> Result<Vec<u8>, PacketHandlerError> {
+        let resp = build_asteroid_state_response(
+            caller_guid,
+            entities,
+            trade_mgr,
+            target_guid,
+            trade_completed,
+            error,
+        );
+        encode_response_json(&resp)
+    }
+
+    fn error_response(
+        caller_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        message: impl Into<String>,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        let json = Self::encode_state_response(
+            caller_guid,
+            entities,
+            trade_mgr,
+            target_guid,
+            false,
+            Some(message.into()),
+        )?;
+        Ok(Some(json))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_partner_state(
+        events: Option<&mut EventQueue>,
+        sub_opcode: u16,
+        partner_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        trade_completed: bool,
+        error: Option<String>,
+    ) -> Result<(), PacketHandlerError> {
+        if let Some(events) = events {
+            let payload = Self::encode_state_response(
+                partner_guid,
+                entities,
+                trade_mgr,
+                target_guid,
+                trade_completed,
+                error,
+            )?;
+            events.push(OutboundModuleMessage {
+                action_id: ((AsteroidMiningPlugin::MODULE_ID as u32) << 16) | (sub_opcode as u32),
+                target: OutboundModuleTarget::Entities(vec![partner_guid]),
+                payload,
+            });
+        }
+        Ok(())
+    }
+
+    fn handle_inner(
+        &self,
+        entity_guid: Guid,
+        sub_opcode: u16,
+        payload: &[u8],
+        entities: &mut EntityStore,
+        events: Option<&mut EventQueue>,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        match sub_opcode {
+            // Sub-opcode 1: Inspect sector state, cargo, vault, hull, and optional target ship
+            1 => {
+                let req: InspectRequest = if payload.is_empty() {
+                    InspectRequest::default()
+                } else {
+                    parse_json_payload(payload)?
+                };
+                let target = req.target_guid.filter(|&g| g != 0).map(Guid::from_raw);
+                let trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    target,
+                    false,
+                    None,
+                )?;
+                Ok(Some(json))
+            }
+
+            // Sub-opcode 2: Authoritative PvP laser fire
+            2 => {
+                let req: FirePvpLaserRequest = parse_json_payload(payload)?;
+                let target_guid = Guid::from_raw(req.target_guid);
+                match self.fire_pvp_laser_at(entity_guid, target_guid, entities, Instant::now()) {
+                    Ok(resp) => Ok(Some(encode_response_json(&resp)?)),
+                    Err(PacketHandlerError::Custom(msg)) => {
+                        let trade_mgr =
+                            self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
+                        Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            Some(target_guid),
+                            msg,
+                        )
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+
+            // Sub-opcode 3: Deposit unbanked cargo into Home Orbital Station vault
+            3 => {
+                if !payload.is_empty() {
+                    let _: serde_json::Value = parse_json_payload(payload)?;
+                }
+                match self.deposit_to_station_vault(entity_guid, entities) {
+                    Ok(resp) => Ok(Some(encode_response_json(&resp)?)),
+                    Err(PacketHandlerError::Custom(msg)) => {
+                        let trade_mgr =
+                            self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
+                        Self::error_response(entity_guid, entities, &trade_mgr, None, msg)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+
+            // Sub-opcode 4: Start player-to-player trade session
+            4 => {
+                let req: PlayerTradeStartRequest = parse_json_payload(payload)?;
+                let target = Guid::from_raw(req.target_guid);
+                let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
+                if entity_guid.entity_type() != EntityType::Player
+                    || target.entity_type() != EntityType::Player
+                {
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target),
+                        "Pilot trade requires a player target",
+                    );
+                }
+                if let Err(e) = trade_mgr.start_session(entity_guid, target, entities) {
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target),
+                        e,
+                    );
+                }
+                Self::push_partner_state(
+                    events,
+                    4,
+                    target,
+                    entities,
+                    &trade_mgr,
+                    Some(entity_guid),
+                    false,
+                    None,
+                )?;
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    Some(target),
+                    false,
+                    None,
+                )?;
+                Ok(Some(json))
+            }
+
+            // Sub-opcode 5: Submit or revise trade offer
+            5 => {
+                let req: PlayerTradeOfferRequest = parse_json_payload(payload)?;
+                self.handle_trade_offer(entity_guid, req, entities, events)
+            }
+
+            // Sub-opcode 6: Lock and accept trade (updates both ships' shininess on swap)
+            6 => {
+                let req: PlayerTradeSessionRequest = parse_json_payload(payload)?;
+                self.handle_trade_accept(entity_guid, req, entities, events)
+            }
+
+            // Sub-opcode 7: Cancel active trade session
+            7 => {
+                let req: PlayerTradeSessionRequest = parse_json_payload(payload)?;
+                let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
+                let partner_guid = match trade_mgr.get_session(req.session_id) {
+                    Some(session) => {
+                        if session.player_a != entity_guid && session.player_b != entity_guid {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                "Caller is not a participant in this trade session",
+                            );
+                        }
+                        if session.player_a == entity_guid {
+                            session.player_b
+                        } else {
+                            session.player_a
+                        }
+                    }
+                    None => {
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            format!("Active trade session {} not found", req.session_id),
+                        );
+                    }
+                };
+
+                if let Err(e) = trade_mgr.cancel_session(req.session_id, entity_guid) {
+                    return Self::error_response(entity_guid, entities, &trade_mgr, None, e);
+                }
+
+                Self::push_partner_state(
+                    events,
+                    7,
+                    partner_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    Some("Trade cancelled by partner".to_string()),
+                )?;
+
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    None,
+                )?;
+                Ok(Some(json))
+            }
+
+            _ => Err(PacketHandlerError::MalformedPayload {
+                module_id: ASTEROID_MODULE_ID,
+                message: format!("Unknown asteroid mining sub_opcode {}", sub_opcode),
+            }),
+        }
     }
 }
 
@@ -1085,114 +1441,18 @@ impl ModularPacketHandler for AsteroidPacketHandler {
         payload: &[u8],
         entities: &mut EntityStore,
     ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
-        match sub_opcode {
-            // Sub-opcode 1: Inspect sector state, cargo, vault, hull, and optional target ship
-            1 => {
-                let req: InspectRequest = if payload.is_empty() {
-                    InspectRequest::default()
-                } else {
-                    parse_json_payload(payload)?
-                };
-                let target = req.target_guid.filter(|&g| g != 0).map(Guid::from_raw);
-                let trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
-                let resp = build_asteroid_state_response(
-                    entity_guid,
-                    entities,
-                    &trade_mgr,
-                    target,
-                    false,
-                    None,
-                );
-                Ok(Some(encode_response_json(&resp)?))
-            }
+        self.handle_inner(entity_guid, sub_opcode, payload, entities, None)
+    }
 
-            // Sub-opcode 2: Authoritative PvP laser fire
-            2 => {
-                let req: FirePvpLaserRequest = parse_json_payload(payload)?;
-                let target_guid = Guid::from_raw(req.target_guid);
-                let resp =
-                    self.fire_pvp_laser_at(entity_guid, target_guid, entities, Instant::now())?;
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            // Sub-opcode 3: Deposit unbanked cargo into Home Orbital Station vault
-            3 => {
-                if !payload.is_empty() {
-                    let _: serde_json::Value = parse_json_payload(payload)?;
-                }
-                let resp = self.deposit_to_station_vault(entity_guid, entities)?;
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            // Sub-opcode 4: Start player-to-player trade session
-            4 => {
-                let req: PlayerTradeStartRequest = parse_json_payload(payload)?;
-                let target = Guid::from_raw(req.target_guid);
-                if entity_guid.entity_type() != EntityType::Player
-                    || target.entity_type() != EntityType::Player
-                {
-                    return Err(PacketHandlerError::Custom(
-                        "Pilot trade requires a player target".to_string(),
-                    ));
-                }
-                let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
-                trade_mgr
-                    .start_session(entity_guid, target, entities)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                let resp = build_asteroid_state_response(
-                    entity_guid,
-                    entities,
-                    &trade_mgr,
-                    Some(target),
-                    false,
-                    None,
-                );
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            // Sub-opcode 5: Submit or revise trade offer
-            5 => {
-                let req: PlayerTradeOfferRequest = parse_json_payload(payload)?;
-                let resp = self.handle_trade_offer(entity_guid, req, entities)?;
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            // Sub-opcode 6: Lock and accept trade (updates both ships' shininess on swap)
-            6 => {
-                let req: PlayerTradeSessionRequest = parse_json_payload(payload)?;
-                let resp = self.handle_trade_accept(entity_guid, req, entities)?;
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            // Sub-opcode 7: Cancel active trade session
-            7 => {
-                let req: PlayerTradeSessionRequest = parse_json_payload(payload)?;
-                let mut trade_mgr = self.trade_manager.lock().unwrap_or_else(|e| e.into_inner());
-                if trade_mgr.get_session(req.session_id).is_none() {
-                    return Err(PacketHandlerError::Custom(format!(
-                        "Active trade session {} not found",
-                        req.session_id
-                    )));
-                }
-                trade_mgr
-                    .cancel_session(req.session_id, entity_guid)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                let resp = build_asteroid_state_response(
-                    entity_guid,
-                    entities,
-                    &trade_mgr,
-                    None,
-                    false,
-                    None,
-                );
-                Ok(Some(encode_response_json(&resp)?))
-            }
-
-            _ => Err(PacketHandlerError::MalformedPayload {
-                module_id: ASTEROID_MODULE_ID,
-                message: format!("Unknown asteroid mining sub_opcode {}", sub_opcode),
-            }),
-        }
+    fn handle_with_events(
+        &self,
+        entity_guid: Guid,
+        sub_opcode: u16,
+        payload: &[u8],
+        entities: &mut EntityStore,
+        events: &mut EventQueue,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        self.handle_inner(entity_guid, sub_opcode, payload, entities, Some(events))
     }
 }
 
@@ -1697,37 +1957,57 @@ mod tests {
 
         let handler = AsteroidPacketHandler::new(Arc::new(Mutex::new(TradeManager::new())));
 
-        // 1. Self-fire rejected
+        // 1. Self-fire rejected with JSON error
         let self_req = serde_json::to_vec(&FirePvpLaserRequest {
             target_guid: attacker.raw(),
         })
         .unwrap();
-        assert!(handler
-            .handle(attacker, 2, &self_req, &mut sim.entity_store)
-            .is_err());
+        let self_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle(attacker, 2, &self_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(self_resp.error.is_some());
 
-        // 2. Out-of-range rejected (> 45.0m)
+        // 2. Out-of-range rejected (> 45.0m) with JSON error
         sim.entity_store.get_mut_by_guid(victim).unwrap().position = (80.0, 0.0, 0.0);
         let fire_req = serde_json::to_vec(&FirePvpLaserRequest {
             target_guid: victim.raw(),
         })
         .unwrap();
-        assert!(handler
-            .handle(attacker, 2, &fire_req, &mut sim.entity_store)
-            .is_err());
+        let range_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle(attacker, 2, &fire_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(range_resp.error.unwrap().contains("out of laser range"));
 
-        // 3. Safe-zone protection: target inside 15.0m station radius rejected
+        // 3. Safe-zone protection: target inside 15.0m station radius rejected with JSON error
         sim.entity_store.get_mut_by_guid(victim).unwrap().position = (0.0, 0.0, 10.0);
-        assert!(handler
-            .handle(attacker, 2, &fire_req, &mut sim.entity_store)
-            .is_err());
+        let safe_target_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle(attacker, 2, &fire_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(safe_target_resp.error.unwrap().contains("safe zone"));
 
-        // 4. Safe-zone protection: attacker inside 15.0m station radius rejected
+        // 4. Safe-zone protection: attacker inside 15.0m station radius rejected with JSON error
         sim.entity_store.get_mut_by_guid(victim).unwrap().position = (30.0, 0.0, 0.0);
         sim.entity_store.get_mut_by_guid(attacker).unwrap().position = (0.0, 0.0, 5.0);
-        assert!(handler
-            .handle(attacker, 2, &fire_req, &mut sim.entity_store)
-            .is_err());
+        let safe_attacker_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle(attacker, 2, &fire_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(safe_attacker_resp.error.unwrap().contains("safe zone"));
         assert_eq!(
             sim.entity_store
                 .get_by_guid(victim)
@@ -1911,12 +2191,18 @@ mod tests {
             assert_eq!(extract_shininess_tier(e1.state_flags), 10);
         }
 
-        // 1. Deposit outside safe zone must fail
-        let deposit_err = sim
+        // 1. Deposit outside safe zone returns JSON error
+        let deposit_err_bytes = sim
             .packets
             .dispatch(ASTEROID_MODULE_ID, 3, p1, b"{}", &mut sim.entity_store)
-            .unwrap_err();
-        assert!(matches!(deposit_err, PacketHandlerError::Custom(_)));
+            .expect("returns json error response")
+            .expect("response bytes");
+        let deposit_err_state: AsteroidSectorStateResponse =
+            serde_json::from_slice(&deposit_err_bytes).unwrap();
+        assert!(deposit_err_state
+            .error
+            .unwrap()
+            .contains("Must dock within"));
 
         // 2. Move P1 inside Home Orbital Station docking ring -> Deposit succeeds
         sim.entity_store.get_mut_by_guid(p1).unwrap().position = (0.0, 0.0, 8.0);
@@ -2254,7 +2540,7 @@ mod tests {
             target_guid: drone1.raw(),
         })
         .unwrap();
-        let err = sim
+        let err_bytes = sim
             .packets
             .dispatch(
                 ASTEROID_MODULE_ID,
@@ -2263,8 +2549,13 @@ mod tests {
                 &trade_req,
                 &mut sim.entity_store,
             )
-            .unwrap_err();
-        assert!(matches!(err, PacketHandlerError::Custom(_)));
+            .expect("returns json error response")
+            .expect("response bytes");
+        let err_state: AsteroidSectorStateResponse = serde_json::from_slice(&err_bytes).unwrap();
+        assert_eq!(
+            err_state.error.as_deref(),
+            Some("Pilot trade requires a player target")
+        );
     }
 
     #[test]
@@ -2374,5 +2665,272 @@ mod tests {
             .collect();
         assert_eq!(drone_octree_matches.len(), 1);
         assert_eq!(drone_octree_matches[0].1, post_tick_pos);
+    }
+
+    #[test]
+    fn test_pilot_trade_emits_partner_outbound_events_on_sub_opcodes_4_5_6_7() {
+        let mut sim = setup_asteroid_sim();
+        let trade_mgr = Arc::new(Mutex::new(TradeManager::new()));
+        let handler = AsteroidPacketHandler::new(trade_mgr);
+
+        let p1 = Guid::new(EntityType::Player, 1, 901);
+        let p2 = Guid::new(EntityType::Player, 1, 902);
+        sim.spawn_entity(p1, (0.0, 0.0, 8.0));
+        sim.spawn_entity(p2, (1.5, 0.0, 8.0));
+
+        {
+            let e1 = sim.entity_store.get_mut_by_guid(p1).unwrap();
+            e1.get_component_mut::<InventoryComponent>()
+                .unwrap()
+                .add_item(ItemStack::new(ITEM_TITANIUM_ORE_ID, "Titanium Ore", 1, 2.0))
+                .unwrap();
+            update_entity_shininess(e1);
+
+            let e2 = sim.entity_store.get_mut_by_guid(p2).unwrap();
+            e2.get_component_mut::<InventoryComponent>()
+                .unwrap()
+                .currency = 25;
+            update_entity_shininess(e2);
+        }
+
+        let mut events = EventQueue::new();
+
+        // Non-player trade target returns JSON error and emits no partner event
+        let npc = Guid::new(EntityType::Npc, 1, 1);
+        let npc_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: npc.raw(),
+        })
+        .unwrap();
+        let npc_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 4, &npc_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            npc_resp.error.as_deref(),
+            Some("Pilot trade requires a player target")
+        );
+        assert!(events.drain::<OutboundModuleMessage>().is_empty());
+
+        // Sub-opcode 4 (Start) pushes partner state
+        let start_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: p2.raw(),
+        })
+        .unwrap();
+        let start_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 4, &start_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = start_resp.active_trade.unwrap().session_id;
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((AsteroidMiningPlugin::MODULE_ID as u32) << 16) | 4
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+
+        // Sub-opcode 5 (Offer) pushes partner state
+        let offer_req = serde_json::to_vec(&PlayerTradeOfferRequest {
+            session_id,
+            items: vec![ItemStack::new(ITEM_TITANIUM_ORE_ID, "Titanium Ore", 1, 2.0)],
+            currency: 0,
+        })
+        .unwrap();
+        handler
+            .handle_with_events(p1, 5, &offer_req, &mut sim.entity_store, &mut events)
+            .unwrap()
+            .unwrap();
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((AsteroidMiningPlugin::MODULE_ID as u32) << 16) | 5
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let partner_offer_state: AsteroidSectorStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert_eq!(
+            partner_offer_state
+                .active_trade
+                .unwrap()
+                .their_offer
+                .items
+                .len(),
+            1
+        );
+
+        // Sub-opcode 6 (Lock/Accept/Complete) pushes updated state to partner on each step
+        let session_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
+        handler
+            .handle_with_events(p1, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((AsteroidMiningPlugin::MODULE_ID as u32) << 16) | 6
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+
+        handler
+            .handle_with_events(p2, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+        handler
+            .handle_with_events(p1, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+
+        let complete_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p2, 6, &session_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(complete_resp.trade_completed);
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p1]));
+        let partner_complete: AsteroidSectorStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(partner_complete.trade_completed);
+        assert!(partner_complete.error.is_none());
+
+        // Sub-opcode 7 (Cancel) pushes active_trade: None + cancelled error to partner
+        handler
+            .handle_with_events(p1, 4, &start_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        let start_resp2: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 1, b"{}", &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id2 = start_resp2.active_trade.unwrap().session_id;
+        events.drain::<OutboundModuleMessage>();
+
+        let cancel_req = serde_json::to_vec(&PlayerTradeSessionRequest {
+            session_id: session_id2,
+        })
+        .unwrap();
+        let cancel_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 7, &cancel_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(cancel_resp.active_trade.is_none());
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((AsteroidMiningPlugin::MODULE_ID as u32) << 16) | 7
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let partner_cancel: AsteroidSectorStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(partner_cancel.active_trade.is_none());
+        assert_eq!(
+            partner_cancel.error.as_deref(),
+            Some("Trade cancelled by partner")
+        );
+    }
+
+    #[test]
+    fn test_pilot_trade_rollback_emits_unlocked_state_and_error_to_both() {
+        let mut sim = setup_asteroid_sim();
+        let trade_mgr = Arc::new(Mutex::new(TradeManager::new()));
+        let handler = AsteroidPacketHandler::new(trade_mgr);
+
+        let p1 = Guid::new(EntityType::Player, 1, 911);
+        let p2 = Guid::new(EntityType::Player, 1, 912);
+        sim.spawn_entity(p1, (0.0, 0.0, 8.0));
+        sim.spawn_entity(p2, (1.5, 0.0, 8.0));
+
+        {
+            let e1 = sim.entity_store.get_mut_by_guid(p1).unwrap();
+            e1.get_component_mut::<InventoryComponent>()
+                .unwrap()
+                .currency = 30;
+        }
+
+        let mut events = EventQueue::new();
+        let start_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: p2.raw(),
+        })
+        .unwrap();
+        let start_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 4, &start_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = start_resp.active_trade.unwrap().session_id;
+        events.drain::<OutboundModuleMessage>();
+
+        let offer_req = serde_json::to_vec(&PlayerTradeOfferRequest {
+            session_id,
+            items: vec![],
+            currency: 30,
+        })
+        .unwrap();
+        handler
+            .handle_with_events(p1, 5, &offer_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+
+        let session_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
+        handler
+            .handle_with_events(p1, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        handler
+            .handle_with_events(p2, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        handler
+            .handle_with_events(p1, 6, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+
+        // Spend P1's currency before P2's final accept to force atomic swap rollback
+        sim.entity_store
+            .get_mut_by_guid(p1)
+            .unwrap()
+            .get_component_mut::<InventoryComponent>()
+            .unwrap()
+            .currency = 0;
+
+        let caller_resp: AsteroidSectorStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p2, 6, &session_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!caller_resp.trade_completed);
+        assert!(caller_resp.error.is_some());
+        let caller_trade = caller_resp.active_trade.unwrap();
+        assert!(!caller_trade.my_locked);
+        assert!(!caller_trade.their_locked);
+
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p1]));
+        let partner_resp: AsteroidSectorStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(!partner_resp.trade_completed);
+        assert!(partner_resp.error.is_some());
+        let partner_trade = partner_resp.active_trade.unwrap();
+        assert!(!partner_trade.my_locked);
+        assert!(!partner_trade.their_locked);
     }
 }

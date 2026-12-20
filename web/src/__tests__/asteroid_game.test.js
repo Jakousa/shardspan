@@ -128,9 +128,9 @@ describe("Dual-Game Mode & Subpath Resolution", () => {
 });
 
 describe("SpaceFlightControls (6DoF)", () => {
-  it("initializes at station spawn (0, 0, 8) with speed headroom below 10.0 m/s", () => {
+  it("initializes at elevated station spawn (0, 4.2, 13.2) with speed headroom below 10.0 m/s", () => {
     const controls = new SpaceFlightControls();
-    expect(controls.position).toEqual({ x: 0.0, y: 0.0, z: 8.0 });
+    expect(controls.position).toEqual({ x: 0.0, y: 4.2, z: 13.2 });
     expect(controls.maxSpeed).toBeGreaterThan(0);
     expect(controls.maxSpeed).toBeLessThan(10.0);
   });
@@ -1420,10 +1420,10 @@ describe("DevToolsController Isolated Offline Sandbox", () => {
   });
 });
 
-describe("AsteroidRenderer First-Person Cockpit Mode", () => {
-  it("defaults to cockpit mode with cockpitRig attached to camera and preserved across clear()", () => {
+describe("AsteroidRenderer Camera Modes (Orbit Default + Cockpit)", () => {
+  it("defaults to orbit mode with cockpitRig attached to camera and preserved across clear()", () => {
     const renderer = new AsteroidRenderer(null);
-    expect(renderer.cameraMode).toBe("cockpit");
+    expect(renderer.cameraMode).toBe("orbit");
     expect(renderer.cockpitLookYaw).toBe(0);
     expect(renderer.cockpitLookPitch).toBe(0);
     expect(renderer.camera).toBeDefined();
@@ -1431,8 +1431,10 @@ describe("AsteroidRenderer First-Person Cockpit Mode", () => {
     expect(renderer.scene.children).toContain(renderer.camera);
     expect(renderer.cockpitRig).toBeDefined();
     expect(renderer.camera.children).toContain(renderer.cockpitRig);
-    expect(renderer.cockpitRig.visible).toBe(true);
+    expect(renderer.cockpitRig.visible).toBe(false);
 
+    renderer.setCameraMode("cockpit");
+    expect(renderer.cockpitRig.visible).toBe(true);
     renderer.clear();
     expect(renderer.camera.children).toContain(renderer.cockpitRig);
     expect(renderer.cockpitRig.visible).toBe(true);
@@ -1462,30 +1464,33 @@ describe("AsteroidRenderer First-Person Cockpit Mode", () => {
     buf[14] = 0;
     buf[15] = 1.0;
 
+    // Default orbit shows local and remote ships
     renderer.syncEntities(buf, localGuid);
-    expect(renderer.entities.get(localGuid).visible).toBe(false);
+    expect(renderer.entities.get(localGuid).visible).toBe(true);
     expect(renderer.entities.get(remoteGuid).visible).toBe(true);
 
     // Invalid mode is ignored
     renderer.setCameraMode("invalid-mode");
-    expect(renderer.cameraMode).toBe("cockpit");
+    expect(renderer.cameraMode).toBe("orbit");
 
-    // Switching to orbit shows local ship and hides cockpitRig
+    // Switching to cockpit hides local ship and shows cockpitRig
+    renderer.setCameraMode("cockpit");
+    renderer.syncEntities(buf, localGuid);
+    expect(renderer.cockpitRig.visible).toBe(true);
+    expect(renderer.entities.get(localGuid).visible).toBe(false);
+    expect(renderer.entities.get(remoteGuid).visible).toBe(true);
+
+    // Switching back to orbit shows local ship and hides cockpitRig
     renderer.setCameraMode("orbit");
     expect(renderer.cameraMode).toBe("orbit");
     expect(renderer.cockpitRig.visible).toBe(false);
     expect(renderer.entities.get(localGuid).visible).toBe(true);
     expect(renderer.entities.get(remoteGuid).visible).toBe(true);
-
-    // Switching back to cockpit hides local ship and shows cockpitRig
-    renderer.setCameraMode("cockpit");
-    renderer.syncEntities(buf, localGuid);
-    expect(renderer.cockpitRig.visible).toBe(true);
-    expect(renderer.entities.get(localGuid).visible).toBe(false);
   });
 
   it("positions camera at cockpit seat and aligns forward vector with ship yaw, pitch, and bank", () => {
     const renderer = new AsteroidRenderer(null);
+    renderer.setCameraMode("cockpit");
     const targetPos = { x: 10, y: -4, z: 22 };
     const cases = [
       { yaw: Math.PI, pitch: 0.0, bank: 0.0 },
