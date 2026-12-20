@@ -3,9 +3,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-director
-    command: ["mmo-director"]
+    command: ["shardspan-director"]
     networks:
       - mmo-net
     ports:
@@ -13,9 +13,9 @@ services:
     restart: unless-stopped
 
   node-1:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-node-1
-    command: ["mmo-village-node"]
+    command: ["shardspan-village-node"]
     environment:
       NODE_ID: "1"
       LISTEN_ADDR: "0.0.0.0:50052"
@@ -30,9 +30,9 @@ services:
     restart: unless-stopped
 
   node-2:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-node-2
-    command: ["mmo-node"]
+    command: ["shardspan-node"]
     environment:
       NODE_ID: "2"
       LISTEN_ADDR: "0.0.0.0:50053"
@@ -47,9 +47,9 @@ services:
     restart: unless-stopped
 
   gateway:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-gateway
-    command: ["mmo-gateway"]
+    command: ["shardspan-gateway"]
     environment:
       LISTEN_ADDR: "0.0.0.0:8080"
       DIRECTOR_ADDR: "http://director:50051"
@@ -70,7 +70,7 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
-    image: jakousa/mmo-web:latest
+    image: jakousa/shardspan-web:latest
     container_name: mmo-web
     ports:
       - "3000:80"
@@ -81,9 +81,9 @@ services:
     restart: unless-stopped
 
   loadtest:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-loadtest
-    command: ["mmo-loadtest", "--gateway-addr", "gateway:8080", "--bots", "100", "--duration-secs", "5"]
+    command: ["shardspan-loadtest", "--gateway-addr", "gateway:8080", "--bots", "100", "--duration-secs", "5"]
     environment:
       GATEWAY_ADDR: "gateway:8080"
       BOT_COUNT: "100"
@@ -96,9 +96,9 @@ services:
       - loadtest
 
   asteroid-director:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-asteroid-director
-    command: ["mmo-director"]
+    command: ["shardspan-director"]
     environment:
       GATEWAY_GRPC_ADDR: "http://asteroid-gateway:50050"
       ADMIN_ADDR: "0.0.0.0:9091"
@@ -110,9 +110,9 @@ services:
       - full
 
   asteroid-node:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-asteroid-node
-    command: ["mmo-asteroid-node"]
+    command: ["shardspan-asteroid-node"]
     environment:
       NODE_ID: "1"
       LISTEN_ADDR: "0.0.0.0:50052"
@@ -129,9 +129,9 @@ services:
       - full
 
   asteroid-gateway:
-    image: jakousa/mmo-server:latest
+    image: jakousa/shardspan-server:latest
     container_name: mmo-asteroid-gateway
-    command: ["mmo-gateway"]
+    command: ["shardspan-gateway"]
     environment:
       GATEWAY_ID: "gw-asteroid-1"
       LISTEN_ADDR: "0.0.0.0:8080"

@@ -55,20 +55,20 @@ WebTransport mandates TLS 1.3, but **a custom domain or Let's Encrypt certificat
 ## 4. Running the Stack on the Cloud VM
 
 ### Option A: Single-Command Docker Compose (Fastest PoC Setup)
-Ideal for a single VM using pre-built images from Docker Hub (`jakousa/mmo-server` and `jakousa/mmo-web`):
+Ideal for a single VM using pre-built images from Docker Hub (`jakousa/shardspan-server` and `jakousa/shardspan-web`):
 ```bash
 docker compose pull
 docker compose up -d
 ```
 The stack launches:
 - `postgres:16-alpine` (durable storage for characters and inventories)
-- `shardspan-director` (cluster topology coordinator via `jakousa/mmo-server`)
-- `shardspan-village-node` (authoritative village simulation, 3 NPC villagers, village structures, and barter/trade logic via `jakousa/mmo-server`)
-- `shardspan-gateway` (WebTransport UDP `:4433` + WebSocket fallback TCP `:8443` + TCP `:8080` + `/cert-hash` `:9091` via `jakousa/mmo-server`)
-- `mmo-web` (Nginx serving the compiled `web/dist` browser client on `:80` / `:3000` via `jakousa/mmo-web`)
+- `shardspan-director` (cluster topology coordinator via `jakousa/shardspan-server`)
+- `shardspan-village-node` (authoritative village simulation, 3 NPC villagers, village structures, and barter/trade logic via `jakousa/shardspan-server`)
+- `shardspan-gateway` (WebTransport UDP `:4433` + WebSocket fallback TCP `:8443` + TCP `:8080` + `/cert-hash` `:9091` via `jakousa/shardspan-server`)
+- `mmo-web` (Nginx serving the compiled `web/dist` browser client on `:80` / `:3000` via `jakousa/shardspan-web`)
 
 ### Option B: Cloud Kubernetes Cluster (`k8s/overlays/cloud`)
-To run the full stack on a public k3s/Kubernetes VM using pre-built images from Docker Hub (`jakousa/mmo-server` and `jakousa/mmo-web`):
+To run the full stack on a public k3s/Kubernetes VM using pre-built images from Docker Hub (`jakousa/shardspan-server` and `jakousa/shardspan-web`):
 ```bash
 kubectl apply -k k8s/overlays/cloud
 ```

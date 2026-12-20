@@ -29,7 +29,7 @@ function resolveGatewayProxy() {
     }
   }
 
-  // Remote ingress URL (e.g. GATEWAY=https://rust-server.kousa.dev): forward subpaths directly
+  // Remote ingress URL (e.g. GATEWAY=https://demo.shardspan.com): forward subpaths directly
   if (parsed && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
     const httpTarget = parsed.origin;
     const wsTarget = `${parsed.protocol === 'https:' ? 'wss:' : 'ws:'}//${parsed.host}`;

@@ -103,13 +103,13 @@ describe("Dual-Game Mode & Subpath Resolution", () => {
   });
 
   it("resolves distinct WebTransport, WebSocket subpath, and cert-hash endpoints per game", () => {
-    const loc = { hostname: "rust-server.kousa.dev", host: "rust-server.kousa.dev", protocol: "https:" };
+    const loc = { hostname: "demo.shardspan.com", host: "demo.shardspan.com", protocol: "https:" };
     expect(resolveGatewayConfig("village", loc)).toEqual({
       mode: "village",
       subpath: "/village",
-      wtUrl: "https://rust-server.kousa.dev:4433",
-      wsPathUrl: "wss://rust-server.kousa.dev/village/ws",
-      wsPortUrl: "wss://rust-server.kousa.dev:8443",
+      wtUrl: "https://demo.shardspan.com:4433",
+      wsPathUrl: "wss://demo.shardspan.com/village/ws",
+      wsPortUrl: "wss://demo.shardspan.com:8443",
       wsPort: 8443,
       adminPort: 9091,
       certHashPaths: ["/village/cert-hash", "/cert-hash"],
@@ -117,9 +117,9 @@ describe("Dual-Game Mode & Subpath Resolution", () => {
     expect(resolveGatewayConfig("asteroid", loc)).toEqual({
       mode: "asteroid",
       subpath: "/asteroid",
-      wtUrl: "https://rust-server.kousa.dev:4434",
-      wsPathUrl: "wss://rust-server.kousa.dev/asteroid/ws",
-      wsPortUrl: "wss://rust-server.kousa.dev:8444",
+      wtUrl: "https://demo.shardspan.com:4434",
+      wsPathUrl: "wss://demo.shardspan.com/asteroid/ws",
+      wsPortUrl: "wss://demo.shardspan.com:8444",
       wsPort: 8444,
       adminPort: 9092,
       certHashPaths: ["/asteroid/cert-hash"],
