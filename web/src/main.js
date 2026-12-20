@@ -1266,6 +1266,13 @@ if (typeof window !== "undefined") {
         ui.showToast("Ship destroyed! Respawned at Home Orbital Station.", "error", 3200);
       }
 
+      const prevBanked = Number(latestAsteroidState?.station_vault?.banked_credits ?? 0);
+      const nextBanked = Number(data.station_vault?.banked_credits ?? prevBanked);
+      if (latestAsteroidState && nextBanked > prevBanked && !data.error) {
+        const delta = nextBanked - prevBanked;
+        ui.showToast(`Cargo banked! +${delta} cr safely vaulted.`, "success", 2400);
+      }
+
       latestAsteroidState = data;
       ui.updateAsteroidState(data);
 
@@ -1291,6 +1298,24 @@ if (typeof window !== "undefined") {
       onStateUpdate: (state) => applyAsteroidStatePayload(state),
       onToast: (msg, type, dur) => ui.showToast(msg, type, dur),
     });
+
+    function toggleAsteroidCameraMode() {
+      if (activeGameMode !== "asteroid" || !activeRenderer?.setCameraMode) return;
+      const next = activeRenderer.cameraMode === "cockpit" ? "orbit" : "cockpit";
+      activeRenderer.setCameraMode(next);
+      const camBtn = document.getElementById("btn-toggle-asteroid-cam");
+      if (camBtn) {
+        camBtn.textContent = next === "cockpit" ? "Cam: Cockpit [V]" : "Cam: Orbit [V]";
+      }
+      const reticleEl = document.getElementById("asteroid-reticle");
+      if (reticleEl) {
+        reticleEl.style.display = next === "cockpit" ? "" : "none";
+      }
+      ui.showToast(`Camera: ${next === "cockpit" ? "Cockpit" : "3rd-Person Orbit"}`, "info", 1400);
+    }
+
+    const btnToggleAsteroidCam = document.getElementById("btn-toggle-asteroid-cam");
+    btnToggleAsteroidCam?.addEventListener("click", () => toggleAsteroidCameraMode());
 
     const btnSandbox = document.getElementById("btn-devtools-sandbox");
     const btnReloadChunks = document.getElementById("btn-reload-chunks");
@@ -1404,13 +1429,14 @@ if (typeof window !== "undefined") {
         if (lowerName.includes("väinö") || lowerName.includes("vaino") || lowerName.includes("elder")) {
           return { name: ent.name || "Elder Väinö", subtitle: "Village Elder", typeLabel: "Villager NPC", variant: "elder" };
         }
-        // Fallback for live servers that omit name string in EntityState: match by spawn/sequence index
+        // Fallback for live servers that omit name string in EntityState:
+        // matches server spawn sequence in village.rs (1 = Ilmari, 2 = Aino, 3/0 = Väinö)
         const seq = Number(BigInt(ent.id) & 0xffffffffn);
-        const idx = Math.abs(seq) % 3;
-        if (idx === 0 || (ent.x < -5 && ent.z < -2)) {
+        const mod = ((seq % 3) + 3) % 3;
+        if (mod === 1) {
           return { name: "Blacksmith Ilmari", subtitle: "Smithy", typeLabel: "Villager NPC", variant: "blacksmith" };
         }
-        if (idx === 1 || (ent.x > 5 && ent.z < -2)) {
+        if (mod === 2) {
           return { name: "Herbalist Aino", subtitle: "Apothecary", typeLabel: "Villager NPC", variant: "herbalist" };
         }
         return { name: "Elder Väinö", subtitle: "Village Elder", typeLabel: "Villager NPC", variant: "elder" };
@@ -1663,7 +1689,9 @@ if (typeof window !== "undefined") {
       });
 
       canvas.addEventListener("pointerup", (e) => {
-        if (activeGameMode !== "asteroid" || !downPos || e.button !== 0) return;
+        if (activeGameMode !== "asteroid" || freeCam.enabled || !downPos || e.button !== 0) return;
+        if (welcomeModal && welcomeModal.style.display !== "none") { downPos = null; return; }
+        if (ui.playerTradeModal && ui.playerTradeModal.style.display !== "none") { downPos = null; return; }
         const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
         downPos = null;
         if (moved >= 6 || !rendererInstance.camera) return;
@@ -1743,8 +1771,16 @@ if (typeof window !== "undefined") {
       activeGameMode = targetMode;
       if (activeGameMode === "asteroid") {
         activeRenderer = new AsteroidRenderer(container);
+        activeRenderer.isFreeCamEnabled = () => freeCam.enabled;
         if (!controlsByMode.asteroid) {
-          const flightControls = new SpaceFlightControls();
+          const flightControls = new SpaceFlightControls({
+            isInputBlocked: () => {
+              if (freeCam.enabled) return true;
+              if (welcomeModal && welcomeModal.style.display !== "none") return true;
+              if (ui.playerTradeModal && ui.playerTradeModal.style.display !== "none") return true;
+              return false;
+            },
+          });
           flightControls.onMine(() => {
             if (activeGameMode === "asteroid") fireMiningLaser();
           });
@@ -1761,6 +1797,15 @@ if (typeof window !== "undefined") {
         activeRenderer.syncVoxelChunks(voxelClient);
         activeRenderer.alignCameraBehindShip(activeControls.yaw, activeControls.pitch);
         bindAsteroidCanvasPicking(activeRenderer);
+        const camBtn = document.getElementById("btn-toggle-asteroid-cam");
+        if (camBtn) {
+          camBtn.textContent =
+            activeRenderer.cameraMode === "cockpit" ? "Cam: Cockpit [V]" : "Cam: Orbit [V]";
+        }
+        const reticleEl = document.getElementById("asteroid-reticle");
+        if (reticleEl) {
+          reticleEl.style.display = activeRenderer.cameraMode === "cockpit" ? "" : "none";
+        }
       } else {
         activeRenderer = new WorldRenderer(container);
         activeRenderer.isFreeCamEnabled = () => freeCam.enabled;
@@ -2542,18 +2587,19 @@ if (typeof window !== "undefined") {
       if (e.key === "Escape" && welcomeModal && welcomeModal.style.display !== "none") {
         hideWelcomeModal();
         if (!transport.connected && !world.isAuthenticated && !devTools.sandboxEnabled) {
-          devTools.setSandboxEnabled(true, { silent: true });
-          if (activeGameMode === "village") {
-            const vState = devTools.seedVillageSandbox(world);
-            if (vState?.inventory) ui.updateInventory(vState.inventory, vState.current_weight);
-          }
-          updateDevToolsUi();
+          enterOfflineSandbox(activeGameMode);
           ui.showToast("Entered Offline Sandbox — click status pill anytime to connect live.", "info", 2800);
         }
         return;
       }
       if ((e.key === "`" || e.code === "Backquote") && !e.repeat) {
         toggleDevToolsDrawer();
+        return;
+      }
+      if (activeGameMode === "asteroid") {
+        if ((e.key === "v" || e.key === "V") && !e.repeat) {
+          toggleAsteroidCameraMode();
+        }
         return;
       }
       if (activeGameMode !== "village") return;
@@ -2593,7 +2639,6 @@ if (typeof window !== "undefined") {
       // authoritative 20 Hz server tick (50ms) so low/jittery FPS never triggers
       // server-side kinematic speed violations.
       const isLiveMoveSynced =
-        activeGameMode === "village" &&
         transport.connected &&
         world.isAuthenticated &&
         !devTools.sandboxEnabled;

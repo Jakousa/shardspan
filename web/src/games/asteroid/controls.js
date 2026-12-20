@@ -6,7 +6,6 @@ const KEY_BINDINGS = {
   q: "q",
   e: "e",
   r: "r",
-  f: "f",
   c: "c",
   j: "j",
   x: "x",
@@ -53,7 +52,6 @@ export class SpaceFlightControls {
       q: false,
       e: false,
       r: false,
-      f: false,
       c: false,
       j: false,
       x: false,
@@ -68,13 +66,13 @@ export class SpaceFlightControls {
 
     this.position = {
       x: options.x ?? 0.0,
-      y: options.y ?? 0.0,
-      z: options.z ?? 8.0,
+      y: options.y ?? 4.2,
+      z: options.z ?? 13.2,
     };
     this.velocity = { x: 0.0, y: 0.0, z: 0.0 };
-    // Default yaw PI faces -Z toward Home Orbital Station (0,0,0) and asteroid field
+    // Default yaw PI faces -Z across the Home Orbital Station (0,0,0) toward the asteroid field
     this.yaw = options.yaw ?? Math.PI;
-    this.pitch = options.pitch ?? 0.0;
+    this.pitch = options.pitch ?? -0.08;
 
     // Comfortable headroom below server DEFAULT_MAX_SPEED (10.0 m/s) and max_acceleration (250.0 m/s^2)
     this.maxSpeed = options.maxSpeed ?? 8.5;
@@ -90,6 +88,7 @@ export class SpaceFlightControls {
     this.onMineCallback = null;
     this.onFireLaserCallback = null;
     this.onBankCallback = null;
+    this.isInputBlocked = typeof options.isInputBlocked === "function" ? options.isInputBlocked : null;
     this.autopilotTarget = null;
     this.enabled = true;
 
@@ -152,16 +151,45 @@ export class SpaceFlightControls {
   }
 
   /**
-   * Updates key state from DOM keyboard events, ignoring editable input elements on keydown.
+   * Clears all held key states (e.g., on window blur or tab visibility change).
+   */
+  clearKeys() {
+    for (const key of Object.keys(this.keys)) {
+      this.keys[key] = false;
+    }
+  }
+
+  /**
+   * Updates key state from DOM keyboard events, ignoring editable input elements,
+   * blocked input state, and modifier shortcuts on keydown.
    */
   setKeyState(e, pressed) {
-    if (pressed && isEditableEventTarget(e?.target)) {
-      return;
+    if (pressed) {
+      if (isEditableEventTarget(e?.target)) {
+        return;
+      }
+      if (this.isInputBlocked && this.isInputBlocked()) {
+        return;
+      }
+      if (e?.ctrlKey || e?.metaKey || e?.altKey) {
+        return;
+      }
     }
 
     const key = typeof e?.key === "string" ? e.key.toLowerCase() : "";
     const bound = KEY_BINDINGS[key] || CODE_BINDINGS[e?.code];
     if (bound && Object.prototype.hasOwnProperty.call(this.keys, bound)) {
+      if (
+        pressed &&
+        (bound === "space" ||
+          bound === "arrowUp" ||
+          bound === "arrowDown" ||
+          bound === "arrowLeft" ||
+          bound === "arrowRight") &&
+        typeof e?.preventDefault === "function"
+      ) {
+        e.preventDefault();
+      }
       this.keys[bound] = pressed;
       if (
         pressed &&
@@ -194,6 +222,18 @@ export class SpaceFlightControls {
     window.addEventListener("keyup", (e) => {
       this.setKeyState(e, false);
     });
+
+    window.addEventListener("blur", () => {
+      this.clearKeys();
+    });
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          this.clearKeys();
+        }
+      });
+    }
   }
 
   /**
@@ -259,7 +299,7 @@ export class SpaceFlightControls {
     if (this.keys.d) thrustRight += 1.0;
     if (this.keys.a) thrustRight -= 1.0;
     if (this.keys.space || this.keys.r) thrustUp += 1.0;
-    if (this.keys.shift || this.keys.c || this.keys.f) thrustUp -= 1.0;
+    if (this.keys.shift || this.keys.c) thrustUp -= 1.0;
 
     let usedAutopilot = false;
     if (

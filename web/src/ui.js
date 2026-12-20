@@ -673,7 +673,7 @@ export class UIController {
               ["WASD", "Thrust & Strafe"],
               ["Space / Shift", "Ascend / Descend"],
               ["Q/E / Arrows", "Yaw & Pitch"],
-              ["Click / J / X", "Mine / Brake"],
+              ["Click / J / B / V", "Mine / Bank / Cam"],
             ]
           : [
               ["WASD / Arrows", "Move"],
@@ -1029,8 +1029,14 @@ export class UIController {
     this.asteroidTargetPanel.style.display = "block";
     const tier = (Number(target.stateFlags || 0) >>> 16) & 0xff;
     const isNpc = target.type === 2;
+    let shortId = String(target.id);
+    try {
+      shortId = String(BigInt(target.id) & 0xffffffffn);
+    } catch {
+      // Keep original string if non-BigInt ID
+    }
     if (this.asteroidTargetName) {
-      this.asteroidTargetName.textContent = isNpc ? `Rogue Drone #${target.id}` : `Pilot #${target.id}`;
+      this.asteroidTargetName.textContent = isNpc ? `Rogue Drone #${shortId}` : `Pilot #${shortId}`;
     }
     if (this.asteroidTargetShininess) {
       this.asteroidTargetShininess.textContent = `Tier ${tier}`;
