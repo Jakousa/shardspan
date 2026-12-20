@@ -95,8 +95,8 @@ export class PlayerControls {
     this.isGrounded = true;
     this.jumpOffset = 0.0;
 
-    // Smooth server reconciliation state
-    this._reconcileTarget = null;
+    // Smooth server reconciliation state (remaining relative offset to blend in)
+    this._reconcileOffset = null;
     this.reconcileSnapDistance = 2.5;
     this.reconcileLerpRate = 12.0;
 
@@ -193,32 +193,28 @@ export class PlayerControls {
   }
 
   _stepReconcile(dt) {
-    if (!this._reconcileTarget) {
+    if (!this._reconcileOffset) {
       return;
     }
     const alpha = Math.min(1.0, this.reconcileLerpRate * dt);
-    const dx = this._reconcileTarget.x - this.position.x;
-    const dz = this._reconcileTarget.z - this.position.z;
-    this.position.x += dx * alpha;
-    this.position.z += dz * alpha;
+    const stepX = this._reconcileOffset.x * alpha;
+    const stepY = this._reconcileOffset.y * alpha;
+    const stepZ = this._reconcileOffset.z * alpha;
 
-    const preserveJumpY = !this.isGrounded && Math.abs(this._reconcileTarget.y) < 0.05;
-    if (!preserveJumpY) {
-      this.position.y += (this._reconcileTarget.y - this.position.y) * alpha;
-    }
+    this.position.x += stepX;
+    this.position.y += stepY;
+    this.position.z += stepZ;
+    this._reconcileOffset.x -= stepX;
+    this._reconcileOffset.y -= stepY;
+    this._reconcileOffset.z -= stepZ;
 
-    const remainingXZ = Math.hypot(
-      this._reconcileTarget.x - this.position.x,
-      this._reconcileTarget.z - this.position.z
-    );
-    const remainingY = preserveJumpY ? 0.0 : Math.abs(this._reconcileTarget.y - this.position.y);
+    const remainingXZ = Math.hypot(this._reconcileOffset.x, this._reconcileOffset.z);
+    const remainingY = Math.abs(this._reconcileOffset.y);
     if (remainingXZ < 0.01 && remainingY < 0.01) {
-      this.position.x = this._reconcileTarget.x;
-      this.position.z = this._reconcileTarget.z;
-      if (!preserveJumpY) {
-        this.position.y = this._reconcileTarget.y;
-      }
-      this._reconcileTarget = null;
+      this.position.x += this._reconcileOffset.x;
+      this.position.y += this._reconcileOffset.y;
+      this.position.z += this._reconcileOffset.z;
+      this._reconcileOffset = null;
     }
   }
 
@@ -353,7 +349,7 @@ export class PlayerControls {
     this.position.x = x;
     this.position.y = y;
     this.position.z = z;
-    this._reconcileTarget = null;
+    this._reconcileOffset = null;
   }
 
   /**
@@ -375,9 +371,13 @@ export class PlayerControls {
       if (!preserveJumpY) {
         this.position.y = y;
       }
-      this._reconcileTarget = null;
+      this._reconcileOffset = null;
     } else {
-      this._reconcileTarget = { x, y, z };
+      this._reconcileOffset = {
+        x: x - this.position.x,
+        y: preserveJumpY ? 0.0 : y - this.position.y,
+        z: z - this.position.z,
+      };
     }
   }
 }

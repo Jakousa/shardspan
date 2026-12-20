@@ -186,105 +186,107 @@ test.describe("Live Full-Stack E2E (Director + Village Node + Gateway + Web)", (
       const initialPos = parsePosText(initialPosText || "");
       expect(initialPos).not.toBeNull();
 
-      // Verify real movement updates authoritative/client position
-      await page.keyboard.down("s");
-      for (let i = 0; i < 10; i++) {
-        await page.waitForTimeout(150);
-        const cur = parsePosText(
-          (await page.locator("#val-pos").textContent()) || ""
-        );
-        if (cur && cur.z < initialPos.z - 0.5) break;
+      // Verify real camera-relative forward movement (default orbitYaw=0: W -> -Z)
+      await page.keyboard.down("w");
+      try {
+        for (let i = 0; i < 25; i++) {
+          await page.waitForTimeout(150);
+          const cur = parsePosText(
+            (await page.locator("#val-pos").textContent()) || ""
+          );
+          if (cur && cur.z < initialPos.z - 0.5) break;
+        }
+      } finally {
+        await page.keyboard.up("w");
       }
-      await page.keyboard.up("s");
 
       const movedPosText = await page.locator("#val-pos").textContent();
       const movedPos = parsePosText(movedPosText || "");
       expect(movedPos).not.toBeNull();
       expect(movedPos.z).toBeLessThan(initialPos.z - 0.5);
 
-      // Closed-loop waypoint walk around the Village Well (0,0) toward Blacksmith Ilmari at (-9.0, 0.0, -6.0)
+      // Camera-relative closed-loop waypoint walk around the Village Well (0,0)
+      // toward Blacksmith Ilmari at (-9.0, 0.0, -6.0)
       const ilmariPos = { x: -9.0, z: -6.0 };
       const waypoints = [
-        { x: -6.0, z: 1.0, tol: 2.5 },
+        { x: -6.0, z: 1.5, tol: 1.8 },
         { x: -8.0, z: -4.5, tol: 1.8 },
       ];
       let waypointIdx = 0;
       let foundIlmari = false;
       const isCloseToIlmari = (pos) =>
         Boolean(pos) && Math.hypot(ilmariPos.x - pos.x, ilmariPos.z - pos.z) <= 4.2;
-      for (let step = 0; step < 30; step++) {
-        const curBefore = parsePosText(
+      for (let step = 0; step < 40; step++) {
+        const cur = parsePosText(
           (await page.locator("#val-pos").textContent()) || ""
         );
         const visible = await page.locator("#target-panel").isVisible();
-        if (visible && isCloseToIlmari(curBefore)) {
+        if (visible && isCloseToIlmari(cur)) {
           const name = (await page.locator("#target-name").textContent()) || "";
           if (name.includes("Blacksmith Ilmari")) {
             foundIlmari = true;
             break;
           }
         }
+        if (!cur) {
+          await page.waitForTimeout(150);
+          continue;
+        }
 
-        const p1 = curBefore;
-        if (p1 && waypointIdx < waypoints.length - 1) {
+        if (waypointIdx < waypoints.length - 1) {
           const wp = waypoints[waypointIdx];
-          if (Math.hypot(wp.x - p1.x, wp.z - p1.z) <= wp.tol) {
+          if (Math.hypot(wp.x - cur.x, wp.z - cur.z) <= wp.tol) {
             waypointIdx += 1;
           }
         }
         const target = waypoints[waypointIdx];
+        const dx = target.x - cur.x;
+        const dz = target.z - cur.z;
 
-        // Probe heading by holding W until we move noticeably (handles low-FPS SwiftShader)
-        await page.keyboard.down("w");
-        let p2 = p1;
-        for (let i = 0; i < 8; i++) {
-          await page.waitForTimeout(200);
-          p2 = parsePosText((await page.locator("#val-pos").textContent()) || "");
-          if (p1 && p2 && Math.hypot(p2.x - p1.x, p2.z - p1.z) >= 0.4) break;
+        // Camera-relative axes at default orbitYaw=0: W -> -Z, S -> +Z, A -> -X, D -> +X
+        const keys = [];
+        if (dx < -0.6) keys.push("a");
+        else if (dx > 0.6) keys.push("d");
+        if (dz < -0.6) keys.push("w");
+        else if (dz > 0.6) keys.push("s");
+        if (keys.length === 0) {
+          keys.push(
+            Math.abs(dx) >= Math.abs(dz)
+              ? dx < 0
+                ? "a"
+                : "d"
+              : dz < 0
+                ? "w"
+                : "s"
+          );
         }
-        await page.keyboard.up("w");
 
-        if (p1 && p2) {
-          const hx = p2.x - p1.x;
-          const hz = p2.z - p1.z;
-          const tx = target.x - p2.x;
-          const tz = target.z - p2.z;
-          const dist = Math.hypot(tx, tz);
-          if (Math.hypot(hx, hz) > 0.05 && dist > target.tol) {
-            const angleDiff = Math.atan2(hx * tz - hz * tx, hx * tx + hz * tz);
-            if (Math.abs(angleDiff) > 0.3) {
-              const turnKey = angleDiff > 0 ? "d" : "a";
-              const turnMs = Math.min(
-                1400,
-                Math.max(180, Math.round((Math.abs(angleDiff) / 2.0) * 1000))
-              );
-              await page.keyboard.down(turnKey);
-              await page.waitForTimeout(turnMs);
-              await page.keyboard.up(turnKey);
-            } else {
-              // Aligned with waypoint: stride smoothly toward it while checking for Ilmari
-              const strideMaxMs = Math.min(5000, Math.max(800, Math.round((dist / 1.5) * 1000)));
-              const strideSteps = Math.max(1, Math.ceil(strideMaxMs / 250));
-              await page.keyboard.down("w");
-              for (let s = 0; s < strideSteps; s++) {
-                await page.waitForTimeout(250);
-                const cur = parsePosText((await page.locator("#val-pos").textContent()) || "");
-                if (isCloseToIlmari(cur) && (await page.locator("#target-panel").isVisible())) {
-                  const name = (await page.locator("#target-name").textContent()) || "";
-                  if (name.includes("Blacksmith Ilmari")) {
-                    foundIlmari = true;
-                    break;
-                  }
-                }
-                if (cur && Math.hypot(target.x - cur.x, target.z - cur.z) <= target.tol) {
-                  break;
-                }
+        try {
+          for (const key of keys) {
+            await page.keyboard.down(key);
+          }
+          for (let i = 0; i < 8; i++) {
+            await page.waitForTimeout(150);
+            const pos = parsePosText(
+              (await page.locator("#val-pos").textContent()) || ""
+            );
+            if (isCloseToIlmari(pos) && (await page.locator("#target-panel").isVisible())) {
+              const name = (await page.locator("#target-name").textContent()) || "";
+              if (name.includes("Blacksmith Ilmari")) {
+                foundIlmari = true;
+                break;
               }
-              await page.keyboard.up("w");
-              if (foundIlmari) break;
+            }
+            if (pos && Math.hypot(target.x - pos.x, target.z - pos.z) <= target.tol) {
+              break;
             }
           }
+        } finally {
+          for (const key of keys) {
+            await page.keyboard.up(key);
+          }
         }
+        if (foundIlmari) break;
       }
 
       // Allow the 20Hz simulation node to ingest the latest PlayerMovement packet

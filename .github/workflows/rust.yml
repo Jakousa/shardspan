@@ -67,8 +67,14 @@ jobs:
             openspec:
               - 'openspec/**'
             live_e2e:
+              - 'crates/core/**'
+              - 'crates/schema/**'
+              - 'crates/node/**'
+              - 'crates/director/**'
               - 'crates/gateway/**'
-              - 'web/e2e/live_fullstack.spec.js'
+              - 'crates/gameplay/**'
+              - 'crates/client-wasm/**'
+              - 'web/**'
 
   lint:
     name: Lint & Audit
