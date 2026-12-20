@@ -310,7 +310,15 @@ pub struct TradeDistanceHook {
 }
 
 impl HookHandler for TradeDistanceHook {
-    fn handle(&self, _event: &Event, _ctx: &mut EventContext) {}
+    fn handle(&self, event: &Event, _ctx: &mut EventContext) {
+        if let Event::OnDespawn { entity } = event {
+            let mut trade_mgr = self.trade_manager.lock().unwrap();
+            if let Some(session) = trade_mgr.get_session_by_player(*entity) {
+                let session_id = session.session_id;
+                let _ = trade_mgr.cancel_session(session_id, *entity);
+            }
+        }
+    }
 
     fn handle_with_entities(
         &self,
@@ -359,15 +367,80 @@ impl VillageTradePacketHandler {
     pub fn new(trade_manager: Arc<std::sync::Mutex<TradeManager>>) -> Self {
         Self { trade_manager }
     }
-}
 
-impl ModularPacketHandler for VillageTradePacketHandler {
-    fn handle(
+    fn encode_state_response(
+        caller_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        trade_completed: bool,
+        error: Option<String>,
+    ) -> Result<Vec<u8>, PacketHandlerError> {
+        let resp = build_state_response(
+            caller_guid,
+            entities,
+            trade_mgr,
+            target_guid,
+            trade_completed,
+            error,
+        );
+        serde_json::to_vec(&resp).map_err(|e| PacketHandlerError::Custom(e.to_string()))
+    }
+
+    fn error_response(
+        caller_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        message: impl Into<String>,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        let json = Self::encode_state_response(
+            caller_guid,
+            entities,
+            trade_mgr,
+            target_guid,
+            false,
+            Some(message.into()),
+        )?;
+        Ok(Some(json))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_partner_state(
+        events: Option<&mut EventQueue>,
+        sub_opcode: u16,
+        partner_guid: Guid,
+        entities: &EntityStore,
+        trade_mgr: &TradeManager,
+        target_guid: Option<Guid>,
+        trade_completed: bool,
+        error: Option<String>,
+    ) -> Result<(), PacketHandlerError> {
+        if let Some(events) = events {
+            let payload = Self::encode_state_response(
+                partner_guid,
+                entities,
+                trade_mgr,
+                target_guid,
+                trade_completed,
+                error,
+            )?;
+            events.push(OutboundModuleMessage {
+                action_id: ((VillagePlugin::MODULE_ID as u32) << 16) | (sub_opcode as u32),
+                target: OutboundModuleTarget::Entities(vec![partner_guid]),
+                payload,
+            });
+        }
+        Ok(())
+    }
+
+    fn handle_inner(
         &self,
         entity_guid: Guid,
         sub_opcode: u16,
         payload: &[u8],
         entities: &mut EntityStore,
+        events: Option<&mut EventQueue>,
     ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
         let mut trade_mgr = self.trade_manager.lock().unwrap();
 
@@ -386,10 +459,14 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                 };
 
                 let target = req.target_guid.filter(|&g| g != 0).map(Guid::from_raw);
-                let resp =
-                    build_state_response(entity_guid, entities, &trade_mgr, target, false, None);
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    target,
+                    false,
+                    None,
+                )?;
                 Ok(Some(json))
             }
 
@@ -419,116 +496,142 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
 
                 if dist > TradeManager::MAX_TRADE_DISTANCE {
-                    return Err(PacketHandlerError::Custom(format!(
-                        "Target NPC is too far away ({:.1}m > {:.1}m)",
-                        dist,
-                        TradeManager::MAX_TRADE_DISTANCE
-                    )));
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target_guid),
+                        format!(
+                            "Target NPC is too far away ({:.1}m > {:.1}m)",
+                            dist,
+                            TradeManager::MAX_TRADE_DISTANCE
+                        ),
+                    );
                 }
 
                 let recipe = {
                     let target = entities.get_by_guid(target_guid).unwrap();
-                    let merchant = target
-                        .get_component::<VillagerMerchantComponent>()
-                        .ok_or_else(|| {
-                            PacketHandlerError::Custom(
-                                "Target entity is not a villager merchant".to_string(),
-                            )
-                        })?;
-                    merchant
+                    let merchant = match target.get_component::<VillagerMerchantComponent>() {
+                        Some(m) => m,
+                        None => {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                Some(target_guid),
+                                "Target entity is not a villager merchant",
+                            );
+                        }
+                    };
+                    match merchant
                         .recipes
                         .iter()
                         .find(|r| r.recipe_id == req.recipe_id)
-                        .cloned()
-                        .ok_or_else(|| {
-                            PacketHandlerError::Custom(format!(
-                                "Recipe {} not found on merchant",
-                                req.recipe_id
-                            ))
-                        })?
+                    {
+                        Some(r) => r.clone(),
+                        None => {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                Some(target_guid),
+                                format!("Recipe {} not found on merchant", req.recipe_id),
+                            );
+                        }
+                    }
                 };
 
-                let caller = entities
-                    .get_mut_by_guid(entity_guid)
-                    .ok_or(PacketHandlerError::EntityNotFound(entity_guid))?;
-                let inv = caller
-                    .get_component_mut::<InventoryComponent>()
-                    .ok_or_else(|| {
-                        PacketHandlerError::Custom(
-                            "Caller entity has no InventoryComponent".to_string(),
-                        )
-                    })?;
+                let err_msg: Option<String> = {
+                    let caller = entities
+                        .get_mut_by_guid(entity_guid)
+                        .ok_or(PacketHandlerError::EntityNotFound(entity_guid))?;
+                    let inv = match caller.get_component_mut::<InventoryComponent>() {
+                        Some(i) => i,
+                        None => {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                Some(target_guid),
+                                "Caller entity has no InventoryComponent",
+                            );
+                        }
+                    };
 
-                if inv.currency < recipe.required_currency {
-                    return Err(PacketHandlerError::Custom(format!(
-                        "Insufficient currency (required {}, current {})",
-                        recipe.required_currency, inv.currency
-                    )));
-                }
-
-                for item in &recipe.required_items {
-                    if !inv.has_item_stack(item) {
-                        return Err(PacketHandlerError::Custom(format!(
+                    if inv.currency < recipe.required_currency {
+                        Some(format!(
+                            "Insufficient currency (required {}, current {})",
+                            recipe.required_currency, inv.currency
+                        ))
+                    } else if let Some(missing) = recipe
+                        .required_items
+                        .iter()
+                        .find(|item| !inv.has_item_stack(item))
+                    {
+                        Some(format!(
                             "Missing required item: {} (quantity {})",
-                            item.name, item.quantity
-                        )));
-                    }
-                }
-
-                // Atomic inventory mutation with full rollback guarantee
-                let rollback = inv.clone();
-                inv.currency = match inv.currency.checked_sub(recipe.required_currency) {
-                    Some(c) => c,
-                    None => {
-                        *inv = rollback;
-                        return Err(PacketHandlerError::Custom(
-                            "Insufficient currency".to_string(),
-                        ));
+                            missing.name, missing.quantity
+                        ))
+                    } else {
+                        // Atomic inventory mutation with full rollback guarantee
+                        let rollback = inv.clone();
+                        let mut failure = None;
+                        match inv.currency.checked_sub(recipe.required_currency) {
+                            Some(c) => inv.currency = c,
+                            None => failure = Some("Insufficient currency".to_string()),
+                        }
+                        if failure.is_none() {
+                            for item in &recipe.required_items {
+                                if !inv.remove_item_stack(item) {
+                                    failure = Some("Failed to deduct required items".to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        if failure.is_none() {
+                            match inv.currency.checked_add(recipe.reward_currency) {
+                                Some(c) => inv.currency = c,
+                                None => failure = Some("Currency overflow".to_string()),
+                            }
+                        }
+                        if failure.is_none() {
+                            for item in &recipe.reward_items {
+                                if let Err(e) = inv.add_item(item.clone()) {
+                                    failure = Some(format!("Failed to add reward item: {}", e));
+                                    break;
+                                }
+                            }
+                        }
+                        if failure.is_none() && inv.is_encumbered() {
+                            failure = Some(
+                                "Barter transaction would cause inventory encumbrance".to_string(),
+                            );
+                        }
+                        if failure.is_some() {
+                            *inv = rollback;
+                        }
+                        failure
                     }
                 };
-                for item in &recipe.required_items {
-                    if !inv.remove_item_stack(item) {
-                        *inv = rollback;
-                        return Err(PacketHandlerError::Custom(
-                            "Failed to deduct required items".to_string(),
-                        ));
-                    }
+
+                if let Some(msg) = err_msg {
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target_guid),
+                        msg,
+                    );
                 }
 
-                inv.currency = match inv.currency.checked_add(recipe.reward_currency) {
-                    Some(c) => c,
-                    None => {
-                        *inv = rollback;
-                        return Err(PacketHandlerError::Custom("Currency overflow".to_string()));
-                    }
-                };
-                for item in &recipe.reward_items {
-                    if let Err(e) = inv.add_item(item.clone()) {
-                        *inv = rollback;
-                        return Err(PacketHandlerError::Custom(format!(
-                            "Failed to add reward item: {}",
-                            e
-                        )));
-                    }
-                }
-
-                if inv.is_encumbered() {
-                    *inv = rollback;
-                    return Err(PacketHandlerError::Custom(
-                        "Barter transaction would cause inventory encumbrance".to_string(),
-                    ));
-                }
-
-                let resp = build_state_response(
+                let json = Self::encode_state_response(
                     entity_guid,
                     entities,
                     &trade_mgr,
                     Some(target_guid),
                     false,
                     None,
-                );
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                )?;
                 Ok(Some(json))
             }
 
@@ -543,20 +646,47 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                     })?;
 
                 let target = Guid::from_raw(req.target_guid);
-                trade_mgr
-                    .start_session(entity_guid, target, entities)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                if entities.get_by_guid(target).is_none()
+                    || target.entity_type() != EntityType::Player
+                {
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target),
+                        "Player trade requires a player target",
+                    );
+                }
 
-                let resp = build_state_response(
+                if let Err(e) = trade_mgr.start_session(entity_guid, target, entities) {
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        Some(target),
+                        e,
+                    );
+                }
+
+                Self::push_partner_state(
+                    events,
+                    3,
+                    target,
+                    entities,
+                    &trade_mgr,
+                    Some(entity_guid),
+                    false,
+                    None,
+                )?;
+
+                let json = Self::encode_state_response(
                     entity_guid,
                     entities,
                     &trade_mgr,
                     Some(target),
                     false,
                     None,
-                );
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                )?;
                 Ok(Some(json))
             }
 
@@ -573,19 +703,30 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                 let caller = entities
                     .get_by_guid(entity_guid)
                     .ok_or(PacketHandlerError::EntityNotFound(entity_guid))?;
-                let caller_inv = caller
-                    .get_component::<InventoryComponent>()
-                    .ok_or_else(|| {
-                        PacketHandlerError::Custom(
-                            "Caller entity has no InventoryComponent".to_string(),
-                        )
-                    })?;
+                let caller_inv = match caller.get_component::<InventoryComponent>() {
+                    Some(inv) => inv,
+                    None => {
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            "Caller entity has no InventoryComponent",
+                        );
+                    }
+                };
 
                 if req.currency > caller_inv.currency {
-                    return Err(PacketHandlerError::Custom(format!(
-                        "Insufficient currency for trade offer (offered {}, current {})",
-                        req.currency, caller_inv.currency
-                    )));
+                    return Self::error_response(
+                        entity_guid,
+                        entities,
+                        &trade_mgr,
+                        None,
+                        format!(
+                            "Insufficient currency for trade offer (offered {}, current {})",
+                            req.currency, caller_inv.currency
+                        ),
+                    );
                 }
 
                 // Validate items and resolve canonical metadata strictly from authoritative slots
@@ -594,28 +735,42 @@ impl ModularPacketHandler for VillageTradePacketHandler {
 
                 for item in req.items {
                     if item.quantity == 0 {
-                        return Err(PacketHandlerError::Custom(
-                            "Offered item quantity must be greater than zero".to_string(),
-                        ));
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            "Offered item quantity must be greater than zero",
+                        );
                     }
                     if !item.unit_weight.is_finite() || item.unit_weight < 0.0 {
-                        return Err(PacketHandlerError::Custom(
-                            "Invalid item unit weight in trade offer".to_string(),
-                        ));
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            "Invalid item unit weight in trade offer",
+                        );
                     }
 
                     // Look up authoritative item definition in caller's inventory
-                    let canonical_slot = caller_inv
+                    let canonical_slot = match caller_inv
                         .slots
                         .iter()
                         .flatten()
                         .find(|s| s.item_id == item.item_id)
-                        .ok_or_else(|| {
-                            PacketHandlerError::Custom(format!(
-                                "Offered item {} not found in inventory",
-                                item.item_id
-                            ))
-                        })?;
+                    {
+                        Some(s) => s,
+                        None => {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                format!("Offered item {} not found in inventory", item.item_id),
+                            );
+                        }
+                    };
 
                     let canonical_stack = ItemStack::new(
                         item.item_id,
@@ -626,41 +781,84 @@ impl ModularPacketHandler for VillageTradePacketHandler {
 
                     // Multi-stack test deduction prevents over-offering duplicate item IDs
                     if !test_inv.remove_item_stack(&canonical_stack) {
-                        return Err(PacketHandlerError::Custom(format!(
-                            "Insufficient inventory quantity for item: {}",
-                            canonical_stack.name
-                        )));
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            format!(
+                                "Insufficient inventory quantity for item: {}",
+                                canonical_stack.name
+                            ),
+                        );
                     }
 
                     canonical_items.push(canonical_stack);
                 }
 
-                let session = trade_mgr.get_session_mut(req.session_id).ok_or_else(|| {
-                    PacketHandlerError::Custom(format!(
-                        "Active trade session {} not found",
-                        req.session_id
-                    ))
-                })?;
+                let partner_guid = match trade_mgr.get_session_mut(req.session_id) {
+                    Some(session) => {
+                        if session.player_a != entity_guid && session.player_b != entity_guid {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                "Caller is not a participant in this trade session",
+                            );
+                        }
 
-                if session.player_a != entity_guid && session.player_b != entity_guid {
-                    return Err(PacketHandlerError::Custom(
-                        "Caller is not a participant in this trade session".to_string(),
-                    ));
-                }
+                        let offer = TradeOffer {
+                            items: canonical_items,
+                            currency: req.currency,
+                        };
 
-                let offer = TradeOffer {
-                    items: canonical_items,
-                    currency: req.currency,
+                        if let Err(e) = session.set_offer(entity_guid, offer) {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                e,
+                            );
+                        }
+
+                        if session.player_a == entity_guid {
+                            session.player_b
+                        } else {
+                            session.player_a
+                        }
+                    }
+                    None => {
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            format!("Active trade session {} not found", req.session_id),
+                        );
+                    }
                 };
 
-                session
-                    .set_offer(entity_guid, offer)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                Self::push_partner_state(
+                    events,
+                    4,
+                    partner_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    None,
+                )?;
 
-                let resp =
-                    build_state_response(entity_guid, entities, &trade_mgr, None, false, None);
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    None,
+                )?;
                 Ok(Some(json))
             }
 
@@ -674,56 +872,97 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                         }
                     })?;
 
-                let both_accepted = {
-                    let session = trade_mgr.get_session_mut(req.session_id).ok_or_else(|| {
-                        PacketHandlerError::Custom(format!(
-                            "Active trade session {} not found",
-                            req.session_id
-                        ))
-                    })?;
+                let (partner_guid, both_accepted) = match trade_mgr.get_session_mut(req.session_id)
+                {
+                    Some(session) => {
+                        if session.player_a != entity_guid && session.player_b != entity_guid {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                "Caller is not a participant in this trade session",
+                            );
+                        }
 
-                    if session.player_a != entity_guid && session.player_b != entity_guid {
-                        return Err(PacketHandlerError::Custom(
-                            "Caller is not a participant in this trade session".to_string(),
-                        ));
+                        let partner = if session.player_a == entity_guid {
+                            session.player_b
+                        } else {
+                            session.player_a
+                        };
+
+                        let is_caller_locked = if entity_guid == session.player_a {
+                            session.locked_a
+                        } else {
+                            session.locked_b
+                        };
+
+                        let accepted = if !is_caller_locked {
+                            if let Err(e) = session.lock(entity_guid) {
+                                return Self::error_response(
+                                    entity_guid,
+                                    entities,
+                                    &trade_mgr,
+                                    None,
+                                    e,
+                                );
+                            }
+                            false
+                        } else {
+                            match session.accept(entity_guid) {
+                                Ok(both) => both,
+                                Err(e) => {
+                                    return Self::error_response(
+                                        entity_guid,
+                                        entities,
+                                        &trade_mgr,
+                                        None,
+                                        e,
+                                    );
+                                }
+                            }
+                        };
+                        (partner, accepted)
                     }
-
-                    let is_caller_locked = if entity_guid == session.player_a {
-                        session.locked_a
-                    } else {
-                        session.locked_b
-                    };
-
-                    if !is_caller_locked {
-                        session
-                            .lock(entity_guid)
-                            .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                        false
-                    } else {
-                        session
-                            .accept(entity_guid)
-                            .map_err(|e| PacketHandlerError::Custom(e.to_string()))?
+                    None => {
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            format!("Active trade session {} not found", req.session_id),
+                        );
                     }
                 };
 
                 let mut trade_completed = false;
+                let mut swap_error: Option<String> = None;
                 if both_accepted {
-                    trade_mgr
-                        .execute_atomic_swap(req.session_id, entities)
-                        .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                    trade_completed = true;
+                    match trade_mgr.execute_atomic_swap(req.session_id, entities) {
+                        Ok(_) => trade_completed = true,
+                        Err(e) => swap_error = Some(e.to_string()),
+                    }
                 }
 
-                let resp = build_state_response(
+                Self::push_partner_state(
+                    events,
+                    5,
+                    partner_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    trade_completed,
+                    swap_error.clone(),
+                )?;
+
+                let json = Self::encode_state_response(
                     entity_guid,
                     entities,
                     &trade_mgr,
                     None,
                     trade_completed,
-                    None,
-                );
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                    swap_error,
+                )?;
                 Ok(Some(json))
             }
 
@@ -737,20 +976,57 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                         }
                     })?;
 
-                if trade_mgr.get_session(req.session_id).is_none() {
-                    return Err(PacketHandlerError::Custom(format!(
-                        "Active trade session {} not found",
-                        req.session_id
-                    )));
+                let partner_guid = match trade_mgr.get_session(req.session_id) {
+                    Some(session) => {
+                        if session.player_a != entity_guid && session.player_b != entity_guid {
+                            return Self::error_response(
+                                entity_guid,
+                                entities,
+                                &trade_mgr,
+                                None,
+                                "Caller is not a participant in this trade session",
+                            );
+                        }
+                        if session.player_a == entity_guid {
+                            session.player_b
+                        } else {
+                            session.player_a
+                        }
+                    }
+                    None => {
+                        return Self::error_response(
+                            entity_guid,
+                            entities,
+                            &trade_mgr,
+                            None,
+                            format!("Active trade session {} not found", req.session_id),
+                        );
+                    }
+                };
+
+                if let Err(e) = trade_mgr.cancel_session(req.session_id, entity_guid) {
+                    return Self::error_response(entity_guid, entities, &trade_mgr, None, e);
                 }
 
-                trade_mgr
-                    .cancel_session(req.session_id, entity_guid)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
-                let resp =
-                    build_state_response(entity_guid, entities, &trade_mgr, None, false, None);
-                let json = serde_json::to_vec(&resp)
-                    .map_err(|e| PacketHandlerError::Custom(e.to_string()))?;
+                Self::push_partner_state(
+                    events,
+                    6,
+                    partner_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    Some("Trade cancelled by partner".to_string()),
+                )?;
+
+                let json = Self::encode_state_response(
+                    entity_guid,
+                    entities,
+                    &trade_mgr,
+                    None,
+                    false,
+                    None,
+                )?;
                 Ok(Some(json))
             }
 
@@ -759,6 +1035,18 @@ impl ModularPacketHandler for VillageTradePacketHandler {
                 message: format!("Unknown village trade sub_opcode {}", sub_opcode),
             }),
         }
+    }
+}
+
+impl ModularPacketHandler for VillageTradePacketHandler {
+    fn handle(
+        &self,
+        entity_guid: Guid,
+        sub_opcode: u16,
+        payload: &[u8],
+        entities: &mut EntityStore,
+    ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
+        self.handle_inner(entity_guid, sub_opcode, payload, entities, None)
     }
 
     fn handle_with_events(
@@ -770,7 +1058,7 @@ impl ModularPacketHandler for VillageTradePacketHandler {
         events: &mut EventQueue,
     ) -> Result<Option<Vec<u8>>, PacketHandlerError> {
         if sub_opcode != VILLAGE_CHAT_SUB_OPCODE {
-            return self.handle(entity_guid, sub_opcode, payload, entities);
+            return self.handle_inner(entity_guid, sub_opcode, payload, entities, Some(events));
         }
 
         let req: VillageChatRequest =
@@ -1345,13 +1633,17 @@ mod tests {
         if let Some(player) = sim.entity_store.get_mut_by_guid(p1) {
             player.position = (50.0, 0.0, 50.0);
         }
-        let err = handler
-            .handle(p1, 2, &barter_req_buy, &mut sim.entity_store)
-            .unwrap_err();
-        match err {
-            PacketHandlerError::Custom(msg) => assert!(msg.contains("too far away")),
-            other => panic!("Unexpected error: {:?}", other),
-        }
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 2, &barter_req_buy, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("too far away")));
     }
 
     #[test]
@@ -1376,13 +1668,17 @@ mod tests {
         })
         .unwrap();
 
-        let err = handler
-            .handle(p1, 2, &buy_sword_req, &mut sim.entity_store)
-            .unwrap_err();
-        match err {
-            PacketHandlerError::Custom(msg) => assert!(msg.contains("Insufficient currency")),
-            other => panic!("Unexpected error: {:?}", other),
-        }
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 2, &buy_sword_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Insufficient currency")));
 
         // Test encumbrance rollback
         if let Some(player) = sim.entity_store.get_mut_by_guid(p1) {
@@ -1391,13 +1687,17 @@ mod tests {
             inv.max_weight = 5.0; // Current weight with ore + herbs + wood > 5.0
         }
 
-        let err = handler
-            .handle(p1, 2, &buy_sword_req, &mut sim.entity_store)
-            .unwrap_err();
-        match err {
-            PacketHandlerError::Custom(msg) => assert!(msg.contains("encumbrance")),
-            other => panic!("Unexpected error: {:?}", other),
-        }
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 2, &buy_sword_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("encumbrance")));
     }
 
     #[test]
@@ -1574,12 +1874,17 @@ mod tests {
             currency: 0,
         })
         .unwrap();
-        let err = handler
-            .handle(p1, 4, &zero_offer, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err, PacketHandlerError::Custom(msg) if msg.contains("greater than zero"))
-        );
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 4, &zero_offer, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("greater than zero")));
 
         // 2. Negative and NaN unit weights rejected
         let neg_weight = serde_json::to_vec(&PlayerTradeOfferRequest {
@@ -1588,12 +1893,17 @@ mod tests {
             currency: 0,
         })
         .unwrap();
-        let err = handler
-            .handle(p1, 4, &neg_weight, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err, PacketHandlerError::Custom(msg) if msg.contains("Invalid item unit weight"))
-        );
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 4, &neg_weight, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Invalid item unit weight")));
 
         let nan_weight = serde_json::to_vec(&PlayerTradeOfferRequest {
             session_id,
@@ -1601,13 +1911,17 @@ mod tests {
             currency: 0,
         })
         .unwrap_or_else(|_| br#"{"session_id":1,"items":[{"item_id":1001,"name":"Iron Ore","quantity":1,"unit_weight":"NaN"}],"currency":0}"#.to_vec());
-        let err = handler
-            .handle(p1, 4, &nan_weight, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err, PacketHandlerError::Custom(ref msg) if msg.contains("Invalid item unit weight"))
-                || matches!(err, PacketHandlerError::MalformedPayload { .. })
-        );
+        match handler.handle(p1, 4, &nan_weight, &mut sim.entity_store) {
+            Ok(Some(bytes)) => {
+                let resp: VillageTradeStateResponse = serde_json::from_slice(&bytes).unwrap();
+                assert!(resp
+                    .error
+                    .as_deref()
+                    .is_some_and(|msg| msg.contains("Invalid item unit weight")));
+            }
+            Err(PacketHandlerError::MalformedPayload { .. }) => {}
+            other => panic!("Unexpected NaN weight result: {:?}", other),
+        }
 
         // 3. Multi-stack over-offering: P1 only owns 3 Iron Ore (starter kit). Offering two stacks of 2 (total 4) fails.
         let over_offer = serde_json::to_vec(&PlayerTradeOfferRequest {
@@ -1619,12 +1933,17 @@ mod tests {
             currency: 0,
         })
         .unwrap();
-        let err = handler
-            .handle(p1, 4, &over_offer, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err, PacketHandlerError::Custom(msg) if msg.contains("Insufficient inventory quantity"))
-        );
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 4, &over_offer, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Insufficient inventory quantity")));
 
         // 4. Client submits spoofed name & unit_weight: server resolves canonical metadata
         let spoofed_offer = serde_json::to_vec(&PlayerTradeOfferRequest {
@@ -1673,21 +1992,31 @@ mod tests {
 
         // Attacker P3 tries to cancel session
         let cancel_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
-        let err_cancel = handler
-            .handle(p3_attacker, 6, &cancel_req, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err_cancel, PacketHandlerError::Custom(msg) if msg.contains("not a participant"))
-        );
+        let resp_cancel: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p3_attacker, 6, &cancel_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp_cancel
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("not a participant")));
 
         // Attacker P3 tries to accept session
         let accept_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
-        let err_accept = handler
-            .handle(p3_attacker, 5, &accept_req, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err_accept, PacketHandlerError::Custom(msg) if msg.contains("not a participant"))
-        );
+        let resp_accept: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p3_attacker, 5, &accept_req, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp_accept
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("not a participant")));
 
         // Session should remain active
         assert!(trade_mgr.lock().unwrap().get_session(session_id).is_some());
@@ -1767,12 +2096,17 @@ mod tests {
         })
         .unwrap();
 
-        let err = handler
-            .handle(p1, 2, &barter_req_sell, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(
-            matches!(err, PacketHandlerError::Custom(msg) if msg.contains("Currency overflow"))
-        );
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 2, &barter_req_sell, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("Currency overflow")));
 
         // Verify currency and inventory rolled back
         let inv = sim
@@ -1803,20 +2137,34 @@ mod tests {
             target_guid: p1.raw(),
         })
         .unwrap();
-        let err = handler
-            .handle(p1, 3, &self_trade, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(matches!(err, PacketHandlerError::Custom(msg) if msg.contains("self")));
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 3, &self_trade, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("self")));
 
         // Distant player trade rejected
         let far_trade = serde_json::to_vec(&PlayerTradeStartRequest {
             target_guid: p2.raw(),
         })
         .unwrap();
-        let err = handler
-            .handle(p1, 3, &far_trade, &mut sim.entity_store)
-            .unwrap_err();
-        assert!(matches!(err, PacketHandlerError::Custom(msg) if msg.contains("far apart")));
+        let resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle(p1, 3, &far_trade, &mut sim.entity_store)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(resp
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("far apart")));
     }
 
     #[test]
@@ -2028,5 +2376,317 @@ mod tests {
         assert!(decoded.chat_message.text.starts_with("hi there  !ä"));
         assert!(!decoded.chat_message.text.contains('\x07'));
         assert!(!decoded.chat_message.text.contains('\n'));
+    }
+
+    #[test]
+    fn test_player_trade_partner_push_lifecycle_and_cancel() {
+        let bounds = BoundingBox3D::new((-100.0, -100.0, -100.0), (100.0, 100.0, 100.0));
+        let mut sim = TickSimulation::new(1, bounds);
+        let p1 = Guid::new(EntityType::Player, 1, 101);
+        let p2 = Guid::new(EntityType::Player, 1, 102);
+        let npc = Guid::new(EntityType::Npc, 1, 201);
+        sim.spawn_entity(p1, (0.0, 0.0, 0.0));
+        sim.spawn_entity(p2, (2.0, 0.0, 0.0));
+        sim.spawn_entity(npc, (1.0, 0.0, 0.0));
+
+        let mut inv1 = InventoryComponent::new(10, 50.0).with_currency(100);
+        inv1.add_item(ItemStack::new(1, "Ore", 3, 1.0)).unwrap();
+        let inv2 = InventoryComponent::new(10, 50.0).with_currency(50);
+        sim.entity_store
+            .get_mut_by_guid(p1)
+            .unwrap()
+            .add_component(inv1);
+        sim.entity_store
+            .get_mut_by_guid(p2)
+            .unwrap()
+            .add_component(inv2);
+
+        let trade_mgr = Arc::new(std::sync::Mutex::new(TradeManager::new()));
+        let handler = VillageTradePacketHandler::new(trade_mgr.clone());
+        let mut events = EventQueue::new();
+
+        // 0. Reject NPC target on sub-opcode 3 with Ok(Some(json_with_error))
+        let npc_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: npc.raw(),
+        })
+        .unwrap();
+        let npc_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 3, &npc_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            npc_resp.error.as_deref(),
+            Some("Player trade requires a player target")
+        );
+        assert!(events.drain::<OutboundModuleMessage>().is_empty());
+
+        // 1. Sub-opcode 3 (Start): pushes partner state to p2
+        let start_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: p2.raw(),
+        })
+        .unwrap();
+        let start_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 3, &start_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(start_resp.error.is_none());
+        let session_id = start_resp.active_trade.as_ref().unwrap().session_id;
+
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((VillagePlugin::MODULE_ID as u32) << 16) | 3
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let p2_start: VillageTradeStateResponse = serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert_eq!(p2_start.player_guid, p2.raw());
+        assert_eq!(
+            p2_start.active_trade.as_ref().unwrap().session_id,
+            session_id
+        );
+
+        // 2. Sub-opcode 4 (Offer): pushes partner state with their_offer updated
+        let offer_req = serde_json::to_vec(&PlayerTradeOfferRequest {
+            session_id,
+            items: vec![ItemStack::new(1, "Ore", 2, 1.0)],
+            currency: 10,
+        })
+        .unwrap();
+        let offer_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 4, &offer_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(offer_resp.error.is_none());
+
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((VillagePlugin::MODULE_ID as u32) << 16) | 4
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let p2_offer: VillageTradeStateResponse = serde_json::from_slice(&msgs[0].payload).unwrap();
+        let p2_view = p2_offer.active_trade.unwrap();
+        assert_eq!(p2_view.their_offer.currency, 10);
+        assert_eq!(p2_view.their_offer.items.len(), 1);
+        assert_eq!(p2_view.their_offer.items[0].quantity, 2);
+
+        // 3. Sub-opcode 5 (Lock & Accept): both lock, then accept -> atomic swap pushes completion
+        let session_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
+        // p1 locks
+        handler
+            .handle_with_events(p1, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let p2_lock_view: VillageTradeStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(p2_lock_view.active_trade.unwrap().their_locked);
+
+        // p2 locks
+        handler
+            .handle_with_events(p2, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p1]));
+
+        // p1 accepts (first accept)
+        handler
+            .handle_with_events(p1, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        let p2_first_accept: VillageTradeStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(p2_first_accept.active_trade.unwrap().their_accepted);
+        assert!(!p2_first_accept.trade_completed);
+
+        // p2 accepts -> completes swap and pushes trade_completed: true to p1
+        let p2_done: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p2, 5, &session_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(p2_done.trade_completed);
+        assert!(p2_done.error.is_none());
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p1]));
+        let p1_done: VillageTradeStateResponse = serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(p1_done.trade_completed);
+        assert_eq!(p1_done.inventory.unwrap().currency, 90);
+
+        // 4. Start a second trade and test sub-opcode 6 (Cancel) pushes to partner
+        let s2_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 3, &start_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        events.drain::<OutboundModuleMessage>();
+        let s2_id = s2_resp.active_trade.unwrap().session_id;
+        let cancel_req =
+            serde_json::to_vec(&PlayerTradeSessionRequest { session_id: s2_id }).unwrap();
+        let p1_cancel: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 6, &cancel_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(p1_cancel.active_trade.is_none());
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0].action_id,
+            ((VillagePlugin::MODULE_ID as u32) << 16) | 6
+        );
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p2]));
+        let p2_cancel: VillageTradeStateResponse =
+            serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(p2_cancel.active_trade.is_none());
+        assert_eq!(
+            p2_cancel.error.as_deref(),
+            Some("Trade cancelled by partner")
+        );
+    }
+
+    #[test]
+    fn test_player_trade_rollback_pushes_error_to_both() {
+        let bounds = BoundingBox3D::new((-100.0, -100.0, -100.0), (100.0, 100.0, 100.0));
+        let mut sim = TickSimulation::new(1, bounds);
+        let p1 = Guid::new(EntityType::Player, 1, 301);
+        let p2 = Guid::new(EntityType::Player, 1, 302);
+        sim.spawn_entity(p1, (0.0, 0.0, 0.0));
+        sim.spawn_entity(p2, (1.0, 0.0, 0.0));
+
+        let mut inv1 = InventoryComponent::new(10, 50.0).with_currency(100);
+        inv1.add_item(ItemStack::new(1, "Ore", 2, 1.0)).unwrap();
+        let inv2 = InventoryComponent::new(10, 50.0).with_currency(50);
+        sim.entity_store
+            .get_mut_by_guid(p1)
+            .unwrap()
+            .add_component(inv1);
+        sim.entity_store
+            .get_mut_by_guid(p2)
+            .unwrap()
+            .add_component(inv2);
+
+        let trade_mgr = Arc::new(std::sync::Mutex::new(TradeManager::new()));
+        let handler = VillageTradePacketHandler::new(trade_mgr);
+        let mut events = EventQueue::new();
+
+        let start_req = serde_json::to_vec(&PlayerTradeStartRequest {
+            target_guid: p2.raw(),
+        })
+        .unwrap();
+        let start_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p1, 3, &start_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = start_resp.active_trade.unwrap().session_id;
+        events.drain::<OutboundModuleMessage>();
+
+        let offer_req = serde_json::to_vec(&PlayerTradeOfferRequest {
+            session_id,
+            items: vec![ItemStack::new(1, "Ore", 2, 1.0)],
+            currency: 50,
+        })
+        .unwrap();
+        handler
+            .handle_with_events(p1, 4, &offer_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+
+        let session_req = serde_json::to_vec(&PlayerTradeSessionRequest { session_id }).unwrap();
+        // Both lock, p1 accepts
+        handler
+            .handle_with_events(p1, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        handler
+            .handle_with_events(p2, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        handler
+            .handle_with_events(p1, 5, &session_req, &mut sim.entity_store, &mut events)
+            .unwrap();
+        events.drain::<OutboundModuleMessage>();
+
+        // Drain p1's currency before p2 accepts so atomic swap rolls back
+        sim.entity_store
+            .get_mut_by_guid(p1)
+            .unwrap()
+            .get_component_mut::<InventoryComponent>()
+            .unwrap()
+            .currency = 0;
+
+        let p2_resp: VillageTradeStateResponse = serde_json::from_slice(
+            &handler
+                .handle_with_events(p2, 5, &session_req, &mut sim.entity_store, &mut events)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!p2_resp.trade_completed);
+        assert!(p2_resp.error.is_some());
+        let p2_view = p2_resp.active_trade.unwrap();
+        assert!(!p2_view.my_locked && !p2_view.their_locked);
+
+        let msgs = events.drain::<OutboundModuleMessage>();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].target, OutboundModuleTarget::Entities(vec![p1]));
+        let p1_resp: VillageTradeStateResponse = serde_json::from_slice(&msgs[0].payload).unwrap();
+        assert!(!p1_resp.trade_completed);
+        assert!(p1_resp.error.is_some());
+        let p1_view = p1_resp.active_trade.unwrap();
+        assert!(!p1_view.my_locked && !p1_view.their_locked);
+    }
+
+    #[test]
+    fn test_trade_distance_hook_handle_on_despawn_cleans_up_session() {
+        let bounds = BoundingBox3D::new((-100.0, -100.0, -100.0), (100.0, 100.0, 100.0));
+        let mut sim = TickSimulation::new(1, bounds);
+        let p1 = Guid::new(EntityType::Player, 1, 401);
+        let p2 = Guid::new(EntityType::Player, 1, 402);
+        sim.spawn_entity(p1, (0.0, 0.0, 0.0));
+        sim.spawn_entity(p2, (1.0, 0.0, 0.0));
+
+        let trade_mgr = Arc::new(std::sync::Mutex::new(TradeManager::new()));
+        let session_id = trade_mgr
+            .lock()
+            .unwrap()
+            .start_session(p1, p2, &sim.entity_store)
+            .unwrap();
+        assert!(trade_mgr.lock().unwrap().is_player_trading(p1));
+        assert!(trade_mgr.lock().unwrap().is_player_trading(p2));
+
+        let hook = TradeDistanceHook {
+            trade_manager: trade_mgr.clone(),
+        };
+        let mut ctx = EventContext::default();
+        // Call `HookHandler::handle` directly (matching TickSimulation::despawn_entity)
+        hook.handle(&Event::OnDespawn { entity: p1 }, &mut ctx);
+
+        let mgr = trade_mgr.lock().unwrap();
+        assert!(mgr.get_session(session_id).is_none());
+        assert!(!mgr.is_player_trading(p1));
+        assert!(!mgr.is_player_trading(p2));
     }
 }

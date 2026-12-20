@@ -69,8 +69,8 @@ describe("Village NPC Barter Modal Lifecycle", () => {
         {
           recipe_id: 11,
           required_items: [
-            { name: "Iron Ore", quantity: 3 },
-            { name: "Coal", quantity: 2 },
+            { item_id: 1001, name: "Iron Ore", quantity: 3 },
+            { item_id: 1004, name: "Coal", quantity: 2 },
           ],
           required_currency: 15,
           reward_items: [
@@ -89,6 +89,22 @@ describe("Village NPC Barter Modal Lifecycle", () => {
       ],
     });
 
+    // Without inventory seeded, recipe 11 is disabled while free recipe 12 is enabled
+    ui.showNpcBarter(merchant, (recipeId) => clickedRecipes.push(recipeId));
+    const unaffordableButtons = document.getElementById("barter-recipes-list").querySelectorAll(".barter-action-btn");
+    expect(unaffordableButtons[0].disabled).toBe(true);
+    expect(unaffordableButtons[0].textContent).toBe("Need items/gold");
+    expect(unaffordableButtons[1].disabled).toBe(false);
+
+    // Seed sufficient gold and items so both recipes are affordable and clickable
+    ui.updateInventory({
+      currency: 50,
+      max_weight: 100.0,
+      slots: [
+        { item_id: 1001, name: "Iron Ore", quantity: 3, unit_weight: 2.0 },
+        { item_id: 1004, name: "Coal", quantity: 2, unit_weight: 1.0 },
+      ],
+    });
     ui.showNpcBarter(merchant, (recipeId) => clickedRecipes.push(recipeId));
 
     const modal = document.getElementById("npc-barter-modal");
@@ -232,7 +248,11 @@ describe("Direct Player Trade Session Lifecycle", () => {
     expect(document.getElementById("player-trade-modal").style.display).toBe("flex");
     expect(document.getElementById("trade-session-id").textContent).toBe(303);
     expect(document.getElementById("trade-partner-gold").textContent).toBe(75);
-    expect(document.getElementById("trade-status-msg").textContent).toBe("Trade active");
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "Add items or gold, then click Submit Offer & Lock Offer"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Lock Offer");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(false);
 
     const partnerChips = document
       .getElementById("trade-partner-items")
@@ -272,9 +292,22 @@ describe("Direct Player Trade Session Lifecycle", () => {
       },
     ]);
 
-    // Status progression: Partner locked -> Both locked -> Both accepted -> Trade completed
-    ui.showPlayerTrade(createTradeSessionFixture({ session_id: 303, their_locked: true }));
-    expect(document.getElementById("trade-status-msg").textContent).toBe("Partner locked");
+    // Status progression: Partner locked -> My locked -> Both locked -> My accepted -> Both accepted -> Trade completed
+    ui.showPlayerTrade(
+      createTradeSessionFixture({
+        session_id: 303,
+        my_offer: {
+          currency: 40,
+          items: [{ item_id: 103, name: "Amber Gem", quantity: 1, unit_weight: 0.1 }],
+        },
+        their_locked: true,
+      })
+    );
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "Partner locked — click Lock Offer when ready"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Lock Offer");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(false);
     // Selection state persists across incoming partner state updates
     const refreshedChips = document
       .getElementById("trade-my-items")
@@ -284,12 +317,40 @@ describe("Direct Player Trade Session Lifecycle", () => {
     );
 
     ui.showPlayerTrade(
+      createTradeSessionFixture({ session_id: 303, my_locked: true, their_locked: false })
+    );
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "You locked your offer — waiting for partner to lock"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Waiting for Partner...");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(true);
+
+    ui.showPlayerTrade(
       createTradeSessionFixture({ session_id: 303, my_locked: true, their_locked: true })
     );
-    expect(document.getElementById("trade-status-msg").textContent).toBe("Both locked");
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "Both locked — click Confirm Trade to finalize"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Confirm Trade");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(false);
 
     document.getElementById("btn-trade-accept").click();
     expect(acceptCalls).toHaveLength(1);
+
+    ui.showPlayerTrade(
+      createTradeSessionFixture({
+        session_id: 303,
+        my_locked: true,
+        their_locked: true,
+        my_accepted: true,
+        their_accepted: false,
+      })
+    );
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "You accepted — waiting for partner to confirm"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Accepted — Waiting...");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(true);
 
     ui.showPlayerTrade(
       createTradeSessionFixture({
@@ -301,9 +362,13 @@ describe("Direct Player Trade Session Lifecycle", () => {
       })
     );
     expect(document.getElementById("trade-status-msg").textContent).toBe("Both accepted");
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Completing...");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(true);
 
     ui.showPlayerTrade(createTradeSessionFixture({ session_id: 303, completed: true }));
     expect(document.getElementById("trade-status-msg").textContent).toBe("Trade completed");
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Completed");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(true);
 
     // Cancel clears selection state, hides modal, and notifies callback
     document.getElementById("btn-trade-cancel").click();
@@ -527,13 +592,15 @@ describe("3D Renderer Mesh Invariants & GPU Resource Cleanup", () => {
     const localGroup = worldRenderer.entities.get(1n);
     const npcGroup = worldRenderer.entities.get(npcGuid);
     expect(localGroup).toBeInstanceOf(THREE.Group);
-    expect(localGroup.userData.hpBar).toBeDefined();
-    expect(localGroup.userData.hpBar.scale.x).toBeCloseTo(0.8, 4);
+    expect(localGroup.userData.hpBar).toBeInstanceOf(THREE.Sprite);
+    expect(localGroup.userData.hpBar.scale.x).toBeCloseTo(1.5, 4);
+    expect(localGroup.userData.hpBar.userData._lastQuantizedHp).toBe(80);
     expect(localGroup.userData.marker).toBeUndefined();
 
     expect(npcGroup).toBeInstanceOf(THREE.Group);
-    expect(npcGroup.userData.hpBar).toBeDefined();
-    expect(npcGroup.userData.hpBar.scale.x).toBeCloseTo(0.4, 4);
+    expect(npcGroup.userData.hpBar).toBeInstanceOf(THREE.Sprite);
+    expect(npcGroup.userData.hpBar.scale.x).toBeCloseTo(1.5, 4);
+    expect(npcGroup.userData.hpBar.userData._lastQuantizedHp).toBe(40);
     expect(npcGroup.userData.marker).toBeDefined();
     expect(npcGroup.userData.marker.material.color.getHex()).toBe(0xf59e0b);
 
@@ -558,9 +625,10 @@ describe("3D Renderer Mesh Invariants & GPU Resource Cleanup", () => {
       const objGroup = worldRenderer.worldObjects.objects.get(BigInt(idx + 100));
       expect(objGroup).toBeInstanceOf(THREE.Group);
       expect(objGroup.userData.mesh).toBeDefined();
-      expect(objGroup.userData.hpBar).toBeDefined();
+      expect(objGroup.userData.hpBar).toBeInstanceOf(THREE.Sprite);
       expect(objGroup.userData.hpBar.visible).toBe(true);
-      expect(objGroup.userData.hpBar.scale.x).toBeCloseTo(0.75, 4);
+      expect(objGroup.userData.hpBar.scale.x).toBeCloseTo(1.5, 4);
+      expect(objGroup.userData.hpBar.userData._lastQuantizedHp).toBe(75);
     }
 
     const trackedGroups = [
@@ -619,8 +687,10 @@ describe("3D Renderer Mesh Invariants & GPU Resource Cleanup", () => {
     buf[13] = 0.25;
     objRenderer.updateFromBuffer(buf);
     expect(group.userData.mesh.material).toBe(objRenderer.materials.damaged);
+    expect(group.userData.hpBar).toBeInstanceOf(THREE.Sprite);
     expect(group.userData.hpBar.visible).toBe(true);
-    expect(group.userData.hpBar.scale.x).toBeCloseTo(0.25, 4);
+    expect(group.userData.hpBar.scale.x).toBeCloseTo(1.5, 4);
+    expect(group.userData.hpBar.userData._lastQuantizedHp).toBe(25);
 
     const { geoSpies, matSpies } = collectDisposables(group);
     objRenderer.clear();

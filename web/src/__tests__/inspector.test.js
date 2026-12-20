@@ -31,9 +31,10 @@ describe("PlayerControls", () => {
 
     const controls = new PlayerControls();
 
-    expect(addEventListenerMock).toHaveBeenCalledTimes(2);
+    expect(addEventListenerMock).toHaveBeenCalledTimes(3);
     expect(addEventListenerMock).toHaveBeenCalledWith("keydown", expect.any(Function));
     expect(addEventListenerMock).toHaveBeenCalledWith("keyup", expect.any(Function));
+    expect(addEventListenerMock).toHaveBeenCalledWith("blur", expect.any(Function));
 
     const keydownHandler = addEventListenerMock.mock.calls.find(call => call[0] === "keydown")[1];
     const keyupHandler = addEventListenerMock.mock.calls.find(call => call[0] === "keyup")[1];
@@ -171,29 +172,35 @@ describe("PlayerControls", () => {
     expect(controls.sequence).toBe(11);
   });
 
-  it("rotates yaw with A/D and ArrowLeft/ArrowRight keys and increments sequence monotonically", () => {
+  it("strafes and smoothly turns yaw with A/D and ArrowLeft/ArrowRight keys and increments sequence monotonically", () => {
     const controls = new PlayerControls();
-    const initialYaw = controls.yaw;
+    expect(controls.yaw).toBeCloseTo(Math.PI, 5);
     const dt = 0.1;
 
+    // Camera-relative A moves -X and turns yaw toward -PI/2
     controls.keys.a = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeGreaterThan(initialYaw);
+    controls.update(dt, 0);
+    expect(controls.position.x).toBeLessThan(0);
+    expect(controls.yaw).not.toBeCloseTo(Math.PI, 5);
 
+    // Camera-relative D moves +X and turns yaw toward +PI/2
     controls.keys.a = false;
     controls.keys.d = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw, 5);
+    const xAfterA = controls.position.x;
+    controls.update(dt, 0);
+    expect(controls.position.x).toBeGreaterThan(xAfterA);
 
     controls.keys.d = false;
     controls.keys.arrowLeft = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeGreaterThan(initialYaw);
+    const xBeforeLeft = controls.position.x;
+    controls.update(dt, 0);
+    expect(controls.position.x).toBeLessThan(xBeforeLeft);
 
     controls.keys.arrowLeft = false;
     controls.keys.arrowRight = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw, 5);
+    const xBeforeRight = controls.position.x;
+    controls.update(dt, 0);
+    expect(controls.position.x).toBeGreaterThan(xBeforeRight);
 
     const s1 = controls.sample();
     const s2 = controls.sample();
@@ -204,7 +211,7 @@ describe("PlayerControls", () => {
     expect(s3.sequence).toBe(3);
   });
 
-  it("does not mutate yaw when KeyE is pressed while A/D and ArrowLeft/ArrowRight rotate yaw", () => {
+  it("does not mutate yaw when KeyE is pressed while A/D and ArrowLeft/ArrowRight turn toward movement direction", () => {
     const addEventListenerMock = vi.fn();
     vi.stubGlobal("window", { addEventListener: addEventListenerMock });
 
@@ -217,35 +224,39 @@ describe("PlayerControls", () => {
 
     // Pressing E / KeyE must not change yaw
     keydownHandler({ key: "e", code: "KeyE" });
-    controls.update(dt);
+    controls.update(dt, 0);
     expect(controls.yaw).toBe(initialYaw);
     keyupHandler({ key: "e", code: "KeyE" });
 
     keydownHandler({ key: "E", code: "KeyE" });
-    controls.update(dt);
+    controls.update(dt, 0);
     expect(controls.yaw).toBe(initialYaw);
     keyupHandler({ key: "E", code: "KeyE" });
 
-    // A / D mutate yaw
+    // A / D smoothly turn yaw toward camera-relative movement direction (-X / +X)
     keydownHandler({ key: "a", code: "KeyA" });
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw + controls.turnSpeed * dt, 5);
+    controls.update(dt, 0);
+    expect(Math.sin(controls.yaw)).toBeCloseTo(-1, 5);
+    expect(Math.cos(controls.yaw)).toBeCloseTo(0, 5);
     keyupHandler({ key: "a", code: "KeyA" });
 
     keydownHandler({ key: "d", code: "KeyD" });
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw, 5);
+    controls.update(dt, 0);
+    expect(Math.sin(controls.yaw)).toBeCloseTo(1, 5);
+    expect(Math.cos(controls.yaw)).toBeCloseTo(0, 5);
     keyupHandler({ key: "d", code: "KeyD" });
 
-    // ArrowLeft / ArrowRight mutate yaw
+    // ArrowLeft / ArrowRight also smoothly turn yaw toward -X / +X
     keydownHandler({ key: "ArrowLeft", code: "ArrowLeft" });
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw + controls.turnSpeed * dt, 5);
+    controls.update(dt, 0);
+    expect(Math.sin(controls.yaw)).toBeCloseTo(-1, 5);
+    expect(Math.cos(controls.yaw)).toBeCloseTo(0, 5);
     keyupHandler({ key: "ArrowLeft", code: "ArrowLeft" });
 
     keydownHandler({ key: "ArrowRight", code: "ArrowRight" });
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(initialYaw, 5);
+    controls.update(dt, 0);
+    expect(Math.sin(controls.yaw)).toBeCloseTo(1, 5);
+    expect(Math.cos(controls.yaw)).toBeCloseTo(0, 5);
     keyupHandler({ key: "ArrowRight", code: "ArrowRight" });
 
     vi.unstubAllGlobals();
@@ -259,39 +270,35 @@ describe("PlayerControls", () => {
     expect(controls.speed).toBe(7.5);
   });
 
-  it("turns in place with A/D without drifting position and moves forward along (sin(yaw), cos(yaw))", () => {
+  it("moves camera-relative with A/D strafe and W forward along (-sin(cameraYaw), -cos(cameraYaw))", () => {
     const controls = new PlayerControls();
     const dt = 0.2;
 
-    // Pressing A or D alone rotates yaw without translating X/Z
+    // At cameraYaw = 0, A strafes along -X (camera left) and D strafes along +X (camera right)
     controls.keys.a = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(controls.turnSpeed * dt, 5);
-    expect(controls.position.x).toBeCloseTo(0.0, 5);
+    controls.update(dt, 0);
+    expect(controls.position.x).toBeCloseTo(-controls.speed * dt, 5);
     expect(controls.position.z).toBeCloseTo(5.0, 5);
     controls.keys.a = false;
 
     controls.keys.d = true;
-    controls.update(dt);
-    expect(controls.yaw).toBeCloseTo(0.0, 5);
+    controls.update(dt, 0);
     expect(controls.position.x).toBeCloseTo(0.0, 5);
     expect(controls.position.z).toBeCloseTo(5.0, 5);
     controls.keys.d = false;
 
-    // At yaw = +PI/2 (matching Three.js rotation.y = +PI/2 where +Z nose points to +X), W moves +X
-    controls.yaw = Math.PI / 2;
+    // At cameraYaw = +PI/2, camera forward is (-sin(PI/2), -cos(PI/2)) = (-1, 0)
     controls.keys.w = true;
-    controls.update(dt);
-    expect(controls.position.x).toBeCloseTo(controls.speed * dt, 5);
+    controls.update(dt, Math.PI / 2);
+    expect(controls.position.x).toBeCloseTo(-controls.speed * dt, 5);
     expect(controls.position.z).toBeCloseTo(5.0, 5);
     controls.keys.w = false;
 
-    // At yaw = -PI/2 (nose points to -X), W moves -X
+    // At cameraYaw = -PI/2, camera forward is (+1, 0)
     controls.setPosition(0.0, 0.0, 5.0);
-    controls.yaw = -Math.PI / 2;
     controls.keys.w = true;
-    controls.update(dt);
-    expect(controls.position.x).toBeCloseTo(-controls.speed * dt, 5);
+    controls.update(dt, -Math.PI / 2);
+    expect(controls.position.x).toBeCloseTo(controls.speed * dt, 5);
     expect(controls.position.z).toBeCloseTo(5.0, 5);
   });
 });
@@ -329,7 +336,10 @@ describe("WorldObjectRenderer", () => {
 
     const group = renderer.objects.get(expectedId);
     expect(group.userData.mesh.material).toBe(renderer.materials.damaged);
-    expect(group.userData.hpBar.scale.x).toBeCloseTo(0.5, 5);
+    expect(group.userData.hpBar).toBeInstanceOf(THREE.Sprite);
+    expect(group.userData.hpBar.scale.x).toBeCloseTo(1.5, 5);
+    expect(group.userData.hpBar.visible).toBe(true);
+    expect(group.userData.hpBar.userData._lastQuantizedHp).toBe(50);
 
     // Empty buffer clears / despawns all objects
     renderer.updateFromBuffer(new Float32Array(0));
@@ -1122,7 +1132,7 @@ describe("UIController Village HUD", () => {
       recipes: [
         {
           recipe_id: 1,
-          required_items: [{ name: "<img src=x onerror=alert(1)>", quantity: 2 }],
+          required_items: [{ item_id: 1001, name: "<img src=x onerror=alert(1)>", quantity: 2 }],
           required_currency: 0,
           reward_items: [{ name: "Iron Pickaxe", quantity: 1 }],
           reward_currency: 0,
@@ -1130,6 +1140,22 @@ describe("UIController Village HUD", () => {
       ],
     };
 
+    // Unaffordable recipe button is disabled before player has required items
+    ui.showNpcBarter(merchant, (recipeId) => {
+      barterRecipeId = recipeId;
+    });
+    const disabledBtn = document.getElementById("barter-recipes-list").children[0].querySelector(".barter-action-btn");
+    expect(disabledBtn.disabled).toBe(true);
+    expect(disabledBtn.textContent).toBe("Need items/gold");
+    disabledBtn.click();
+    expect(barterRecipeId).toBeNull();
+
+    // Seed sufficient inventory so barter button becomes enabled and clickable
+    ui.updateInventory({
+      currency: 50,
+      max_weight: 100.0,
+      slots: [{ item_id: 1001, name: "Iron Ore", quantity: 2, unit_weight: 2.0 }],
+    });
     ui.showNpcBarter(merchant, (recipeId) => {
       barterRecipeId = recipeId;
     });
@@ -1190,7 +1216,11 @@ describe("UIController Village HUD", () => {
     expect(modal.style.display).toBe("flex");
     expect(document.getElementById("trade-session-id").textContent).toBe(105);
     expect(document.getElementById("trade-partner-gold").textContent).toBe(90);
-    expect(document.getElementById("trade-status-msg").textContent).toBe("Both locked");
+    expect(document.getElementById("trade-status-msg").textContent).toBe(
+      "Both locked — click Confirm Trade to finalize"
+    );
+    expect(document.getElementById("btn-trade-accept").textContent).toBe("Confirm Trade");
+    expect(document.getElementById("btn-trade-accept").disabled).toBe(false);
 
     ui.hidePlayerTrade();
     expect(modal.style.display).toBe("none");

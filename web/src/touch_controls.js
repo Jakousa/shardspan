@@ -33,8 +33,12 @@ export function detectTouchInput(
 }
 
 /**
- * Computes normalized movement vector `{ x, y, knobX, knobY, magnitude }` from thumbstick pointer delta.
- * `x` is in [-1, 1] (positive = right), `y` is in [-1, 1] (positive = up/forward, i.e. negative screen dy).
+ * Computes normalized camera-relative movement vector `{ x, y, knobX, knobY, magnitude }`
+ * from thumbstick pointer delta.
+ *
+ * Sign convention (matches `PlayerControls.applyCameraRelativeInput(y, x, dt, cameraYaw)`):
+ * - `x` is in [-1, 1]: positive = strafe right relative to camera.
+ * - `y` is in [-1, 1]: positive = move forward into screen (negative screen `dy`).
  */
 export function computeThumbstickVector(dx, dy, maxRadius = 44, deadzone = 0.12) {
   const safeRadius = Number.isFinite(maxRadius) && maxRadius > 0 ? maxRadius : 44;
@@ -351,6 +355,13 @@ export class TouchControlsOverlay {
     }
   }
 
+  /**
+   * Returns current camera-relative touch movement vector and jump/boost button state.
+   * Pass `(vec.y, vec.x)` as `(forwardInput, rightInput)` to
+   * `PlayerControls.applyCameraRelativeInput(forward, right, dt, cameraYaw)`.
+   *
+   * @returns {{ x: number, y: number, jumpBoost: boolean }}
+   */
   getMovementVector() {
     return {
       x: this.moveVector.x,

@@ -46,9 +46,27 @@ export class UIController {
     // Spectator / Free-Cam [F] Toggle
     this.btnToggleFreecam = document.getElementById("btn-toggle-freecam");
     this.freecamPillLabel = document.getElementById("freecam-pill-label");
+    this.btnConnectionPill = document.getElementById("btn-connection-pill");
+    this.connectionPillLabel = document.getElementById("connection-pill-label");
+    this.controlsHintPanel = document.getElementById("controls-hint");
+    this.btnToggleControlsHint = document.getElementById("btn-toggle-controls-hint");
+    this._controlsHintCollapsed = true;
     this.isFreeCamActive = false;
     this._onToggleFreeCamCallback = null;
     this._onFreeCamKey = null;
+
+    if (this.btnToggleControlsHint) {
+      this.btnToggleControlsHint.addEventListener("click", () => {
+        this._controlsHintCollapsed = !this._controlsHintCollapsed;
+        this._setElementClass(this.controlsHintPanel, "is-collapsed", this._controlsHintCollapsed);
+        if (typeof this.btnToggleControlsHint.setAttribute === "function") {
+          this.btnToggleControlsHint.setAttribute(
+            "aria-expanded",
+            String(!this._controlsHintCollapsed)
+          );
+        }
+      });
+    }
 
     // Village Guided Walkthrough & Multi-Tab Actions
     this.villageWalkthroughPanel = document.getElementById("village-walkthrough-panel");
@@ -152,6 +170,7 @@ export class UIController {
     this.btnCloseTrade = document.getElementById("btn-close-trade");
 
     this._lastInventorySlots = [];
+    this._lastCurrency = 0;
     this._selectedTradeItems = new Map();
     this._activeTradeSessionId = null;
     this._onTradeCancelCallback = null;
@@ -357,6 +376,8 @@ export class UIController {
       }
       this._onTabKey = (e) => {
         if (!e || e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
+        const wm = typeof document !== "undefined" ? document.getElementById("welcome-modal") : null;
+        if (this._isModalVisible(wm)) return;
         const tag = e.target?.tagName?.toLowerCase?.() || "";
         if (
           tag === "input" ||
@@ -379,6 +400,8 @@ export class UIController {
       this._onFreeCamKey = (e) => {
         if (!e || typeof e.key !== "string" || e.key.toLowerCase() !== "f") return;
         if (e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+        const wm = typeof document !== "undefined" ? document.getElementById("welcome-modal") : null;
+        if (this._isModalVisible(wm)) return;
         const tag = e.target?.tagName?.toLowerCase?.() || "";
         if (
           tag === "input" ||
@@ -633,14 +656,14 @@ export class UIController {
       this.controlsHintTitle.textContent =
         normalized === "asteroid"
           ? "6DoF Flight & Laser Controls"
-          : "Village & Barter Controls";
+          : "Village Controls";
     }
 
     if (this.controlsHintSubtext) {
       this.controlsHintSubtext.textContent =
         normalized === "asteroid"
           ? "Click an asteroid block to excavate ore, dock within 15m of Orbital Station (0,0,0) to bank loot, or engage rival ships within 45m."
-          : "Approach a Villager or Traveler (<=5m) and press E to barter or trade.";
+          : "Approach or click a Villager or Traveler (<=5m) and press E.";
     }
 
     if (this.controlsHintGrid && typeof document.createElement === "function") {
@@ -653,10 +676,10 @@ export class UIController {
               ["Click / J / X", "Mine / Brake"],
             ]
           : [
-              ["WASD / Arrows", "Move & Turn"],
+              ["WASD / Arrows", "Move"],
               ["Drag / Wheel", "Orbit & Zoom"],
-              ["E", "Talk / Barter / Trade"],
-              ["Space", "Action / Cast"],
+              ["E / Click", "Barter / Trade"],
+              ["Space", "Jump"],
               ["Enter", "Chat (/shout)"],
             ];
       this._clearChildren(this.controlsHintGrid);
@@ -842,6 +865,9 @@ export class UIController {
     if (!inv) return;
     if (Array.isArray(inv.slots)) {
       this._lastInventorySlots = inv.slots;
+    }
+    if (inv.currency !== undefined) {
+      this._lastCurrency = Number(inv.currency) || 0;
     }
     if (this.valGold && inv.currency !== undefined) {
       this.valGold.textContent = inv.currency;
@@ -1036,6 +1062,27 @@ export class UIController {
     if (this.targetName) this.targetName.textContent = name;
     if (this.targetType) this.targetType.textContent = type;
     if (this.targetDistance) this.targetDistance.textContent = `${distance.toFixed(1)} m`;
+    if (this.btnInteract) {
+      const typeLower = String(type || "").toLowerCase();
+      this.btnInteract.textContent =
+        typeLower.includes("player") || typeLower.includes("traveler")
+          ? "Trade [E]"
+          : "Talk / Barter [E]";
+    }
+  }
+
+  /**
+   * Updates the always-visible top-left connection status pill outside X-Ray.
+   * @param {"live"|"sandbox"|"connecting"|"offline"} mode
+   * @param {string} label
+   */
+  setConnectionPill(mode, label) {
+    if (this.btnConnectionPill) {
+      this.btnConnectionPill.className = `xray-toggle-pill connection-status-pill ${mode || "offline"}`;
+    }
+    if (this.connectionPillLabel) {
+      this.connectionPillLabel.textContent = label || "Offline";
+    }
   }
 
   hideTarget() {
@@ -1151,9 +1198,39 @@ export class UIController {
     if (typeof btn.setAttribute === "function") {
       btn.setAttribute("data-recipe-id", String(recipe.recipe_id));
     }
-    btn.textContent = "Barter";
+
+    // Check affordability against cached player inventory & gold
+    let affordable = true;
+    const reqCur = Number(recipe.required_currency || 0);
+    if (reqCur > 0 && this._lastCurrency < reqCur) {
+      affordable = false;
+    }
+    if (affordable && Array.isArray(recipe.required_items) && recipe.required_items.length > 0) {
+      const totals = new Map();
+      for (const slot of this._lastInventorySlots || []) {
+        if (!slot) continue;
+        const id = Number(slot.item_id);
+        totals.set(id, (totals.get(id) || 0) + Number(slot.quantity || 1));
+      }
+      for (const req of recipe.required_items) {
+        const have = totals.get(Number(req.item_id)) || 0;
+        if (have < Number(req.quantity || 1)) {
+          affordable = false;
+          break;
+        }
+      }
+    }
+
+    if (affordable) {
+      btn.textContent = "Barter";
+      btn.disabled = false;
+    } else {
+      btn.textContent = "Need items/gold";
+      btn.disabled = true;
+      this._setElementClass(btn, "is-unaffordable", true);
+    }
     btn.addEventListener("click", () => {
-      if (onBarterClick) onBarterClick(recipe.recipe_id);
+      if (!btn.disabled && onBarterClick) onBarterClick(recipe.recipe_id);
     });
 
     card.appendChild(mainDiv);
@@ -1202,8 +1279,14 @@ export class UIController {
       this._activeTradeSessionId = nextSessionId;
     }
 
-    if ((!wasOpen || isNewSession) && this.tradeOfferGold) {
-      this.tradeOfferGold.value = String(tradeSession.my_offer?.currency ?? 0);
+    // Reconcile offered gold input with authoritative server offer when opening or updating from server
+    if ((!wasOpen || isNewSession || tradeSession.my_offer) && this.tradeOfferGold) {
+      const serverCur = Number(tradeSession.my_offer?.currency ?? 0);
+      const isFocused =
+        typeof document !== "undefined" && document.activeElement === this.tradeOfferGold;
+      if (!wasOpen || isNewSession || !isFocused) {
+        this.tradeOfferGold.value = String(serverCur);
+      }
     }
 
     if (this.tradeSessionId) {
@@ -1217,12 +1300,40 @@ export class UIController {
     if (this.tradeMyItems && typeof document.createElement === "function") {
       this._clearChildren(this.tradeMyItems);
       const offeredItems = Array.isArray(tradeSession.my_offer?.items) ? tradeSession.my_offer.items : [];
-      const invItems = (this._lastInventorySlots || []).filter(Boolean);
+      const invSlots = Array.isArray(this._lastInventorySlots) ? this._lastInventorySlots : [];
+      const indexedInv = [];
+      for (let i = 0; i < invSlots.length; i++) {
+        if (invSlots[i]) indexedInv.push({ slotIdx: i, item: invSlots[i] });
+      }
 
-      if (invItems.length > 0) {
-        for (const item of invItems) {
+      // Sync _selectedTradeItems to authoritative my_offer when server reports an offer
+      if (tradeSession.my_offer && Array.isArray(tradeSession.my_offer.items)) {
+        const remaining = tradeSession.my_offer.items.map((it) => ({
+          item_id: it.item_id,
+          quantity: Number(it.quantity || 1),
+        }));
+        const nextSelected = new Map();
+        for (const { slotIdx, item } of indexedInv) {
+          const matchIdx = remaining.findIndex((r) => r.item_id === item.item_id && r.quantity > 0);
+          if (matchIdx !== -1) {
+            const takeQty = Math.min(Number(item.quantity || 1), remaining[matchIdx].quantity);
+            remaining[matchIdx].quantity -= takeQty;
+            nextSelected.set(String(slotIdx), {
+              item_id: item.item_id,
+              name: item.name,
+              quantity: takeQty,
+              unit_weight: item.unit_weight || 0,
+            });
+          }
+        }
+        this._selectedTradeItems = nextSelected;
+      }
+
+      if (indexedInv.length > 0) {
+        for (const { slotIdx, item } of indexedInv) {
+          const slotKey = String(slotIdx);
           const category = this._getItemCategory(item);
-          const isSelected = this._selectedTradeItems.has(item.item_id);
+          const isSelected = this._selectedTradeItems.has(slotKey);
           const row = document.createElement("div");
           row.className = `trade-item-chip ${category.className}${isSelected ? " selected" : ""}`;
           const label = document.createElement("span");
@@ -1232,14 +1343,16 @@ export class UIController {
           btn.type = "button";
           btn.className = `trade-item-toggle ${isSelected ? "selected" : ""}`;
           btn.textContent = isSelected ? "Offered" : "+ Offer";
+          btn.disabled = Boolean(tradeSession.my_locked);
           btn.addEventListener("click", () => {
-            if (this._selectedTradeItems.has(item.item_id)) {
-              this._selectedTradeItems.delete(item.item_id);
+            if (btn.disabled) return;
+            if (this._selectedTradeItems.has(slotKey)) {
+              this._selectedTradeItems.delete(slotKey);
               btn.textContent = "+ Offer";
               this._setElementClass(btn, "selected", false);
               this._setElementClass(row, "selected", false);
             } else {
-              this._selectedTradeItems.set(item.item_id, {
+              this._selectedTradeItems.set(slotKey, {
                 item_id: item.item_id,
                 name: item.name,
                 quantity: item.quantity || 1,
@@ -1291,33 +1404,64 @@ export class UIController {
       }
     }
 
-    this._updateTradeLockIndicators(
-      tradeSession.my_locked,
-      tradeSession.my_accepted,
-      tradeSession.their_locked,
-      tradeSession.their_accepted
-    );
+    const myLocked = Boolean(tradeSession.my_locked);
+    const theirLocked = Boolean(tradeSession.their_locked);
+    const myAccepted = Boolean(tradeSession.my_accepted);
+    const theirAccepted = Boolean(tradeSession.their_accepted);
+
+    this._updateTradeLockIndicators(myLocked, myAccepted, theirLocked, theirAccepted);
+
+    if (this.btnTradeOffer) {
+      this.btnTradeOffer.disabled = myLocked || myAccepted || Boolean(tradeSession.completed);
+    }
+    if (this.tradeOfferGold) {
+      this.tradeOfferGold.disabled = myLocked || myAccepted || Boolean(tradeSession.completed);
+    }
+    if (this.btnTradeAccept) {
+      if (tradeSession.completed) {
+        this.btnTradeAccept.textContent = "Completed";
+        this.btnTradeAccept.disabled = true;
+      } else if (myAccepted) {
+        this.btnTradeAccept.textContent = theirAccepted ? "Completing..." : "Accepted — Waiting...";
+        this.btnTradeAccept.disabled = true;
+      } else if (myLocked && theirLocked) {
+        this.btnTradeAccept.textContent = "Confirm Trade";
+        this.btnTradeAccept.disabled = false;
+      } else if (myLocked) {
+        this.btnTradeAccept.textContent = "Waiting for Partner...";
+        this.btnTradeAccept.disabled = true;
+      } else {
+        this.btnTradeAccept.textContent = "Lock Offer";
+        this.btnTradeAccept.disabled = false;
+      }
+    }
 
     if (this.tradeStatusMsg) {
       let status = tradeSession.status;
       if (!status) {
         if (tradeSession.completed) {
           status = "Trade completed";
-        } else if (tradeSession.my_accepted && tradeSession.their_accepted) {
+        } else if (myAccepted && theirAccepted) {
           status = "Both accepted";
-        } else if (tradeSession.my_locked && tradeSession.their_locked) {
-          status = "Both locked";
-        } else if (tradeSession.their_locked) {
-          status = "Partner locked";
+        } else if (myAccepted && !theirAccepted) {
+          status = "You accepted — waiting for partner to confirm";
+        } else if (!myAccepted && theirAccepted) {
+          status = "Partner accepted — click Confirm Trade to complete";
+        } else if (myLocked && theirLocked) {
+          status = "Both locked — click Confirm Trade to finalize";
+        } else if (myLocked && !theirLocked) {
+          status = "You locked your offer — waiting for partner to lock";
+        } else if (theirLocked) {
+          status = "Partner locked — click Lock Offer when ready";
         } else {
-          status = "Trade active";
+          status = "Add items or gold, then click Submit Offer & Lock Offer";
         }
       }
       const statusVariant = tradeSession.completed
         ? "status-completed"
-        : tradeSession.my_accepted && tradeSession.their_accepted
+        : myAccepted || theirAccepted
         ? "status-accepted"
-        : tradeSession.my_locked || tradeSession.their_locked
+        : myLocked || theirLocked
         ? "status-locked"
         : "status-active";
       this.tradeStatusMsg.textContent = status;
@@ -1331,6 +1475,14 @@ export class UIController {
     this._activeTradeSessionId = null;
     if (this.tradeOfferGold) {
       this.tradeOfferGold.value = "0";
+      this.tradeOfferGold.disabled = false;
+    }
+    if (this.btnTradeOffer) {
+      this.btnTradeOffer.disabled = false;
+    }
+    if (this.btnTradeAccept) {
+      this.btnTradeAccept.textContent = "Lock Offer";
+      this.btnTradeAccept.disabled = false;
     }
     this._updateTradeLockIndicators(false, false, false, false);
     if (this.tradeStatusMsg) {

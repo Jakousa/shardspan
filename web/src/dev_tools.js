@@ -9,6 +9,8 @@ import { HOME_STATION_POS, HOME_STATION_SAFE_RADIUS } from "./games/asteroid/ren
 
 const SANDBOX_SLOT_COUNT = 16;
 const SANDBOX_MAX_WEIGHT = 150.0;
+const VILLAGE_SLOT_COUNT = 12;
+const VILLAGE_MAX_WEIGHT = 100.0;
 const SANDBOX_LASER_RANGE = 45.0;
 const SANDBOX_LASER_DAMAGE = 25.0;
 const SANDBOX_LASER_COOLDOWN_MS = 500;
@@ -110,44 +112,156 @@ function consumeItemFromInventory(inv, itemId, quantity) {
   }
 }
 
+/**
+ * Authoritative 1:1 mirror of `bootstrap_village_plugins_and_structures` in `crates/gameplay/src/village.rs`.
+ * `hpPct: -1.0` ensures static village buildings never render health bars.
+ */
+function createVillageWorldObjectsCatalog() {
+  return [
+    {
+      id: 90001n,
+      prefabId: 10, // Village Well
+      x: 0.0,
+      y: 0.0,
+      z: 0.0,
+      qx: 0.0,
+      qy: 0.0,
+      qz: 0.0,
+      qw: 1.0,
+      sx: 2.5,
+      sy: 2.0,
+      sz: 2.5,
+      stateFlags: 0,
+      hpPct: -1.0,
+      properties: null,
+      revision: 1,
+      isSandboxVillage: true,
+    },
+    {
+      id: 90002n,
+      prefabId: 11, // Blacksmith Forge
+      x: -12.0,
+      y: 0.0,
+      z: -8.0,
+      qx: 0.0,
+      qy: 0.0,
+      qz: 0.0,
+      qw: 1.0,
+      sx: 5.0,
+      sy: 4.0,
+      sz: 5.0,
+      stateFlags: 0,
+      hpPct: -1.0,
+      properties: null,
+      revision: 1,
+      isSandboxVillage: true,
+    },
+    {
+      id: 90003n,
+      prefabId: 12, // Herbalist Stall
+      x: 12.0,
+      y: 0.0,
+      z: -8.0,
+      qx: 0.0,
+      qy: 0.0,
+      qz: 0.0,
+      qw: 1.0,
+      sx: 4.0,
+      sy: 3.0,
+      sz: 4.0,
+      stateFlags: 0,
+      hpPct: -1.0,
+      properties: null,
+      revision: 1,
+      isSandboxVillage: true,
+    },
+    {
+      id: 90004n,
+      prefabId: 13, // Village House West
+      x: -18.0,
+      y: 0.0,
+      z: 10.0,
+      qx: 0.0,
+      qy: 0.0,
+      qz: 0.0,
+      qw: 1.0,
+      sx: 6.0,
+      sy: 5.0,
+      sz: 6.0,
+      stateFlags: 0,
+      hpPct: -1.0,
+      properties: null,
+      revision: 1,
+      isSandboxVillage: true,
+    },
+    {
+      id: 90005n,
+      prefabId: 13, // Village House East
+      x: 18.0,
+      y: 0.0,
+      z: 10.0,
+      qx: 0.0,
+      qy: 0.0,
+      qz: 0.0,
+      qw: 1.0,
+      sx: 6.0,
+      sy: 5.0,
+      sz: 6.0,
+      stateFlags: 0,
+      hpPct: -1.0,
+      properties: null,
+      revision: 1,
+      isSandboxVillage: true,
+    },
+  ];
+}
+
+/**
+ * Authoritative 1:1 mirror of `bootstrap_village_world` NPCs & barter recipes in `crates/gameplay/src/village.rs`,
+ * plus simulated Traveler peers for offline proximity chat and 2-phase P2P trade testing.
+ */
 function createVillageSandboxCatalog() {
   return [
     {
       id: 1000,
       type: 2,
       name: "Blacksmith Ilmari",
-      patrolCenter: { x: 0.0, z: 2.0 },
-      patrolRadius: 1.6,
-      patrolSpeed: 0.45,
+      spawnPos: { x: -9.0, z: -6.0 },
+      patrolCenter: { x: -9.0, z: -6.0 },
+      patrolRadius: 0.0,
+      patrolSpeed: 0.0,
       patrolPhase: 0.0,
       merchant: {
         name: "Blacksmith Ilmari",
-        role: "Village Artisan",
-        greeting: '"Fine steel and sturdy tools for the village. Bring me ore or coin!"',
+        role: "Blacksmith",
+        greeting: "Greetings, traveler! Bring me iron and wood, and I shall forge you the finest tools.",
         recipes: [
           {
             recipe_id: 1,
-            title: "Forge Steel Pickaxe",
-            required_items: [{ item_id: 1001, name: "Iron Ore", quantity: 2 }],
-            required_currency: 25,
-            reward_items: [{ item_id: 1010, name: "Steel Pickaxe", quantity: 1, unit_weight: 3.0 }],
+            title: "Forge Iron Pickaxe",
+            required_items: [
+              { item_id: 1001, name: "Iron Ore", quantity: 2, unit_weight: 2.0 },
+              { item_id: 1003, name: "Firewood", quantity: 1, unit_weight: 1.5 },
+            ],
+            required_currency: 0,
+            reward_items: [{ item_id: 2001, name: "Iron Pickaxe", quantity: 1, unit_weight: 3.5 }],
             reward_currency: 0,
           },
           {
             recipe_id: 2,
-            title: "Craft Oak Shield",
-            required_items: [{ item_id: 1002, name: "Oak Timber", quantity: 2 }],
-            required_currency: 15,
-            reward_items: [{ item_id: 1011, name: "Oak Shield", quantity: 1, unit_weight: 4.0 }],
-            reward_currency: 0,
+            title: "Sell Iron Ore",
+            required_items: [{ item_id: 1001, name: "Iron Ore", quantity: 1, unit_weight: 2.0 }],
+            required_currency: 0,
+            reward_items: [],
+            reward_currency: 15,
           },
           {
             recipe_id: 3,
-            title: "Sell Iron Ore",
-            required_items: [{ item_id: 1001, name: "Iron Ore", quantity: 1 }],
-            required_currency: 0,
-            reward_items: [],
-            reward_currency: 20,
+            title: "Buy Steel Sword",
+            required_items: [],
+            required_currency: 25,
+            reward_items: [{ item_id: 2002, name: "Steel Sword", quantity: 1, unit_weight: 4.0 }],
+            reward_currency: 0,
           },
         ],
       },
@@ -156,21 +270,41 @@ function createVillageSandboxCatalog() {
       id: 1001,
       type: 2,
       name: "Herbalist Aino",
-      patrolCenter: { x: -6.0, z: -2.0 },
-      patrolRadius: 3.2,
-      patrolSpeed: 0.55,
-      patrolPhase: 1.4,
+      spawnPos: { x: 9.0, z: -6.0 },
+      waypoints: [
+        { x: 9.0, z: -6.0 },
+        { x: 4.0, z: -2.0 },
+        { x: 9.0, z: 4.0 },
+      ],
+      waypointLoopMode: "ping_pong",
+      waypointSpeed: 2.0,
       merchant: {
         name: "Herbalist Aino",
         role: "Herbalist",
-        greeting: '"Fresh forest remedies for weary travelers."',
+        greeting: "Welcome to my stall. The forest provides all the remedies you need.",
         recipes: [
           {
-            recipe_id: 11,
+            recipe_id: 1,
             title: "Brew Healing Potion",
-            required_items: [{ item_id: 1003, name: "Healing Herb", quantity: 1 }],
+            required_items: [{ item_id: 1002, name: "Wild Herbs", quantity: 3, unit_weight: 0.5 }],
+            required_currency: 0,
+            reward_items: [{ item_id: 2003, name: "Healing Potion", quantity: 1, unit_weight: 0.5 }],
+            reward_currency: 0,
+          },
+          {
+            recipe_id: 2,
+            title: "Sell Wild Herbs",
+            required_items: [{ item_id: 1002, name: "Wild Herbs", quantity: 1, unit_weight: 0.5 }],
+            required_currency: 0,
+            reward_items: [],
+            reward_currency: 8,
+          },
+          {
+            recipe_id: 3,
+            title: "Buy Wild Herbs",
+            required_items: [],
             required_currency: 10,
-            reward_items: [{ item_id: 1012, name: "Healing Potion", quantity: 1, unit_weight: 0.5 }],
+            reward_items: [{ item_id: 1002, name: "Wild Herbs", quantity: 2, unit_weight: 0.5 }],
             reward_currency: 0,
           },
         ],
@@ -180,21 +314,40 @@ function createVillageSandboxCatalog() {
       id: 1002,
       type: 2,
       name: "Elder Väinö",
-      patrolCenter: { x: 6.5, z: -3.0 },
-      patrolRadius: 3.8,
-      patrolSpeed: 0.4,
-      patrolPhase: 2.8,
+      spawnPos: { x: 0.0, z: -4.0 },
+      waypoints: [
+        { x: 0.0, z: -4.0 },
+        { x: 3.0, z: 0.0 },
+        { x: 0.0, z: 4.0 },
+        { x: -3.0, z: 0.0 },
+      ],
+      waypointLoopMode: "loop",
+      waypointSpeed: 1.5,
       merchant: {
         name: "Elder Väinö",
         role: "Village Elder",
-        greeting: '"The village square has stood for centuries. Care for an old rune?"',
+        greeting: "Peace be with you, child. Prove your dedication to the village, and you shall earn our charter seal.",
         recipes: [
           {
-            recipe_id: 21,
-            title: "Trade Village Rune",
+            recipe_id: 1,
+            title: "Obtain Village Charter Seal",
+            required_items: [
+              { item_id: 2001, name: "Iron Pickaxe", quantity: 1, unit_weight: 3.5 },
+              { item_id: 2003, name: "Healing Potion", quantity: 1, unit_weight: 0.5 },
+            ],
+            required_currency: 0,
+            reward_items: [{ item_id: 3001, name: "Village Charter Seal", quantity: 1, unit_weight: 1.0 }],
+            reward_currency: 50,
+          },
+          {
+            recipe_id: 2,
+            title: "Village Supplies Kit",
             required_items: [],
-            required_currency: 30,
-            reward_items: [{ item_id: 1013, name: "Village Rune", quantity: 1, unit_weight: 0.2 }],
+            required_currency: 15,
+            reward_items: [
+              { item_id: 1001, name: "Iron Ore", quantity: 2, unit_weight: 2.0 },
+              { item_id: 1003, name: "Firewood", quantity: 1, unit_weight: 1.5 },
+            ],
             reward_currency: 0,
           },
         ],
@@ -239,20 +392,23 @@ export class DevToolsController {
     this.dummySeq = 0;
     this.dummies = new Map();
     this.villageEntities = new Map();
+    this.villageWorldObjectIds = new Set();
+    this.villageTradeSession = null;
+    this.villageTradeSeq = 1;
     this.lastLaserAtMs = 0;
     this.sandboxState = this._createInitialState();
     this.villageState = this._createInitialVillageState();
   }
 
   _createInitialVillageState() {
-    const slots = Array(SANDBOX_SLOT_COUNT).fill(null);
-    slots[0] = { item_id: 1001, name: "Iron Ore", quantity: 4, unit_weight: 2.0 };
-    slots[1] = { item_id: 1002, name: "Oak Timber", quantity: 3, unit_weight: 1.5 };
-    slots[2] = { item_id: 1003, name: "Healing Herb", quantity: 2, unit_weight: 0.5 };
+    const slots = Array(VILLAGE_SLOT_COUNT).fill(null);
+    slots[0] = { item_id: 1001, name: "Iron Ore", quantity: 3, unit_weight: 2.0 };
+    slots[1] = { item_id: 1002, name: "Wild Herbs", quantity: 5, unit_weight: 0.5 };
+    slots[2] = { item_id: 1003, name: "Firewood", quantity: 2, unit_weight: 1.5 };
     return {
       inventory: {
-        currency: 120,
-        max_weight: 100.0,
+        currency: 50,
+        max_weight: VILLAGE_MAX_WEIGHT,
         slots,
       },
     };
@@ -327,20 +483,44 @@ export class DevToolsController {
         this.world.interpHistory?.delete?.(id);
       }
     }
+    if (this.world?.worldObjects) {
+      for (const objId of this.villageWorldObjectIds) {
+        this.world.worldObjects.delete(objId);
+      }
+    }
     this.villageEntities.clear();
+    this.villageWorldObjectIds.clear();
+    this.villageTradeSession = null;
   }
 
   /**
-   * Seeds patrolling Village RPG NPCs (including Blacksmith Ilmari) and simulated Traveler peers.
+   * Seeds all 5 static Village WorldObjects, authoritative villager NPCs, and simulated Traveler peers.
    */
-  seedVillageSandbox() {
+  seedVillageSandbox(world = null) {
+    const targetWorld = world || this.world;
     if (!this.sandboxEnabled) {
       this.setSandboxEnabled(true, { silent: true });
     }
     this.clearVillageEntities();
+
+    for (const obj of createVillageWorldObjectsCatalog()) {
+      this.villageWorldObjectIds.add(obj.id);
+      if (targetWorld?.worldObjects) {
+        targetWorld.worldObjects.set(obj.id, { ...obj });
+      }
+    }
+
     for (const spec of createVillageSandboxCatalog()) {
-      const x = spec.patrolCenter.x + Math.cos(spec.patrolPhase) * spec.patrolRadius;
-      const z = spec.patrolCenter.z + Math.sin(spec.patrolPhase) * spec.patrolRadius;
+      let x = 0;
+      let z = 0;
+      if (spec.spawnPos) {
+        x = spec.spawnPos.x;
+        z = spec.spawnPos.z;
+      } else if (spec.patrolCenter) {
+        x = spec.patrolCenter.x + Math.cos(spec.patrolPhase || 0) * (spec.patrolRadius || 0);
+        z = spec.patrolCenter.z + Math.sin(spec.patrolPhase || 0) * (spec.patrolRadius || 0);
+      }
+
       const ent = {
         id: spec.id,
         x,
@@ -363,42 +543,93 @@ export class DevToolsController {
         type: spec.type,
         isSandboxVillage: true,
         name: spec.name,
-        patrolCenter: { ...spec.patrolCenter },
-        patrolRadius: spec.patrolRadius,
-        patrolSpeed: spec.patrolSpeed,
-        patrolPhase: spec.patrolPhase,
+        patrolCenter: spec.patrolCenter ? { ...spec.patrolCenter } : { x, z },
+        patrolRadius: spec.patrolRadius || 0,
+        patrolSpeed: spec.patrolSpeed || 0,
+        patrolPhase: spec.patrolPhase || 0,
+        waypoints: Array.isArray(spec.waypoints) ? spec.waypoints.map((w) => ({ ...w })) : null,
+        waypointLoopMode: spec.waypointLoopMode || null,
+        waypointSpeed: spec.waypointSpeed || 0,
+        waypointIndex: spec.waypoints && spec.waypoints.length > 1 ? 1 : 0,
+        waypointDirection: 1,
         merchant: spec.merchant || null,
         greeting: spec.greeting || null,
       };
       this.villageEntities.set(spec.id, ent);
-      if (this.world?.entities) {
-        this.world.entities.set(spec.id, ent);
+      if (targetWorld?.entities) {
+        targetWorld.entities.set(spec.id, ent);
       }
     }
     return this.buildVillageStateResponse();
   }
 
   /**
-   * Advances patrolling Village NPCs and simulated peers along their Village Square routes.
+   * Advances patrolling Village NPCs (waypoint routes matching server) and simulated peers along their routes.
    */
   updateVillageSandbox(dt) {
     if (!this.sandboxEnabled || this.villageEntities.size === 0 || dt <= 0) return;
     const twoPi = Math.PI * 2.0;
     for (const ent of this.villageEntities.values()) {
-      ent.patrolPhase = (ent.patrolPhase + ent.patrolSpeed * dt) % twoPi;
-      const nextX = ent.patrolCenter.x + Math.cos(ent.patrolPhase) * ent.patrolRadius;
-      const nextZ = ent.patrolCenter.z + Math.sin(ent.patrolPhase) * ent.patrolRadius;
-      const dx = nextX - ent.x;
-      const dz = nextZ - ent.z;
-      if (Math.hypot(dx, dz) > 1e-4) {
-        const yaw = ((Math.atan2(dx, dz) % twoPi) + twoPi) % twoPi;
-        ent.yaw = yaw;
-        ent.serverYaw = yaw;
+      if (ent.waypoints && ent.waypoints.length >= 2 && ent.waypointSpeed > 0) {
+        const target = ent.waypoints[ent.waypointIndex];
+        const dx = target.x - ent.x;
+        const dz = target.z - ent.z;
+        const dist = Math.hypot(dx, dz);
+        const step = ent.waypointSpeed * dt;
+        let nextX = ent.x;
+        let nextZ = ent.z;
+
+        if (dist <= 0.3 || step >= dist) {
+          nextX = target.x;
+          nextZ = target.z;
+          if (ent.waypointLoopMode === "ping_pong") {
+            let nextIdx = ent.waypointIndex + ent.waypointDirection;
+            if (nextIdx >= ent.waypoints.length) {
+              ent.waypointDirection = -1;
+              nextIdx = ent.waypoints.length - 2;
+            } else if (nextIdx < 0) {
+              ent.waypointDirection = 1;
+              nextIdx = 1;
+            }
+            ent.waypointIndex = nextIdx;
+          } else {
+            ent.waypointIndex = (ent.waypointIndex + 1) % ent.waypoints.length;
+          }
+        } else {
+          nextX = ent.x + (dx / dist) * step;
+          nextZ = ent.z + (dz / dist) * step;
+        }
+
+        const moveDx = nextX - ent.x;
+        const moveDz = nextZ - ent.z;
+        if (Math.hypot(moveDx, moveDz) > 1e-4) {
+          const yaw = ((Math.atan2(moveDx, moveDz) % twoPi) + twoPi) % twoPi;
+          ent.yaw = yaw;
+          ent.serverYaw = yaw;
+        }
+        ent.x = nextX;
+        ent.z = nextZ;
+        ent.serverX = nextX;
+        ent.serverZ = nextZ;
+        continue;
       }
-      ent.x = nextX;
-      ent.z = nextZ;
-      ent.serverX = nextX;
-      ent.serverZ = nextZ;
+
+      if (ent.patrolRadius > 0 && ent.patrolSpeed > 0) {
+        ent.patrolPhase = (ent.patrolPhase + ent.patrolSpeed * dt) % twoPi;
+        const nextX = ent.patrolCenter.x + Math.cos(ent.patrolPhase) * ent.patrolRadius;
+        const nextZ = ent.patrolCenter.z + Math.sin(ent.patrolPhase) * ent.patrolRadius;
+        const dx = nextX - ent.x;
+        const dz = nextZ - ent.z;
+        if (Math.hypot(dx, dz) > 1e-4) {
+          const yaw = ((Math.atan2(dx, dz) % twoPi) + twoPi) % twoPi;
+          ent.yaw = yaw;
+          ent.serverYaw = yaw;
+        }
+        ent.x = nextX;
+        ent.z = nextZ;
+        ent.serverX = nextX;
+        ent.serverZ = nextZ;
+      }
     }
   }
 
@@ -462,8 +693,216 @@ export class DevToolsController {
     };
   }
 
+  _cloneVillageTradeSession(session = this.villageTradeSession) {
+    if (!session) return null;
+    return {
+      session_id: session.session_id,
+      player_a: session.player_a,
+      player_b: session.player_b,
+      partner_name: session.partner_name,
+      my_offer: {
+        currency: session.my_offer.currency,
+        items: session.my_offer.items.map((item) => ({ ...item })),
+      },
+      their_offer: {
+        currency: session.their_offer.currency,
+        items: session.their_offer.items.map((item) => ({ ...item })),
+      },
+      my_locked: session.my_locked,
+      their_locked: session.their_locked,
+      my_accepted: session.my_accepted,
+      their_accepted: session.their_accepted,
+      completed: session.completed,
+    };
+  }
+
+  /**
+   * Starts a simulated local 2-phase P2P trade session with a friendly Traveler peer.
+   */
+  handleVillageSandboxTradeStart(targetId, targetName = null) {
+    if (!this.sandboxEnabled) {
+      return { ok: false, error: "Sandbox mode is disabled", active_trade: null, trade_completed: false };
+    }
+    const partnerId = Number(targetId);
+    const ent = this.villageEntities.get(partnerId);
+    const resolvedName = targetName || ent?.name || `Traveler #${partnerId}`;
+    const sessionId = this.villageTradeSeq++;
+
+    this.villageTradeSession = {
+      session_id: sessionId,
+      player_a: this.world?.localPlayerGuid ?? 1,
+      player_b: partnerId,
+      partner_name: resolvedName,
+      my_offer: { items: [], currency: 0 },
+      their_offer: {
+        items: [{ item_id: 1002, name: "Wild Herbs", quantity: 2, unit_weight: 0.5 }],
+        currency: 10,
+      },
+      my_locked: false,
+      their_locked: true,
+      my_accepted: false,
+      their_accepted: false,
+      completed: false,
+    };
+
+    this.onToast?.(`Started trade with ${resolvedName}. Set your offer and click Lock Offer.`, "info", 2400);
+    return {
+      ok: true,
+      ...this.buildVillageStateResponse(),
+      active_trade: this._cloneVillageTradeSession(),
+      trade_completed: false,
+    };
+  }
+
+  /**
+   * Locks the local player's offer and makes the simulated Traveler counter-offer and lock.
+   */
+  handleVillageSandboxTradeOffer(sessionId, gold = 0, items = []) {
+    if (!this.sandboxEnabled) {
+      return { ok: false, error: "Sandbox mode is disabled", active_trade: null, trade_completed: false };
+    }
+    const session = this.villageTradeSession;
+    if (!session || session.completed || (sessionId != null && Number(sessionId) !== session.session_id)) {
+      return { ok: false, error: "Active trade session not found", active_trade: null, trade_completed: false };
+    }
+
+    const inv = this.villageState.inventory;
+    const offerGold = Math.max(0, Math.floor(Number(gold) || 0));
+    const normalizedItems = Array.isArray(items)
+      ? items
+          .filter((item) => item && Number(item.quantity) > 0)
+          .map((item) => ({
+            item_id: Number(item.item_id),
+            name: String(item.name || `Item #${item.item_id}`),
+            quantity: Math.floor(Number(item.quantity)),
+            unit_weight: Number(item.unit_weight) || 0,
+          }))
+      : [];
+
+    if (offerGold > inv.currency || !hasRequiredItems(inv, normalizedItems)) {
+      this.onToast?.("Insufficient Gold or items for that trade offer.", "warning", 2200);
+      return {
+        ok: false,
+        error: "Insufficient Gold or items for trade offer",
+        ...this.buildVillageStateResponse(),
+        active_trade: this._cloneVillageTradeSession(),
+        trade_completed: false,
+      };
+    }
+
+    session.my_offer = { items: normalizedItems, currency: offerGold };
+    session.my_locked = true;
+
+    const totalItemQty = normalizedItems.reduce((sum, item) => sum + item.quantity, 0);
+    if (offerGold >= 10 || totalItemQty >= 2) {
+      session.their_offer = {
+        items: [{ item_id: 2003, name: "Healing Potion", quantity: 1, unit_weight: 0.5 }],
+        currency: 15,
+      };
+    } else {
+      session.their_offer = {
+        items: [{ item_id: 1002, name: "Wild Herbs", quantity: 2, unit_weight: 0.5 }],
+        currency: 10,
+      };
+    }
+    session.their_locked = true;
+    session.my_accepted = false;
+    session.their_accepted = false;
+
+    this.onToast?.(`${session.partner_name} locked their offer! Click Confirm Trade to swap.`, "info", 2400);
+    return {
+      ok: true,
+      ...this.buildVillageStateResponse(),
+      active_trade: this._cloneVillageTradeSession(),
+      trade_completed: false,
+    };
+  }
+
+  /**
+   * Accepts the locked trade session, simulates partner acceptance, and performs an atomic swap.
+   */
+  handleVillageSandboxTradeAccept(sessionId) {
+    if (!this.sandboxEnabled) {
+      return { ok: false, error: "Sandbox mode is disabled", active_trade: null, trade_completed: false };
+    }
+    const session = this.villageTradeSession;
+    if (!session || session.completed || (sessionId != null && Number(sessionId) !== session.session_id)) {
+      return { ok: false, error: "Active trade session not found", active_trade: null, trade_completed: false };
+    }
+    if (!session.my_locked || !session.their_locked) {
+      this.onToast?.("Lock your offer before confirming the trade.", "warning", 2200);
+      return {
+        ok: false,
+        error: "Both participants must lock their offers before accepting",
+        ...this.buildVillageStateResponse(),
+        active_trade: this._cloneVillageTradeSession(),
+        trade_completed: false,
+      };
+    }
+
+    const inv = this.villageState.inventory;
+    if (inv.currency < session.my_offer.currency || !hasRequiredItems(inv, session.my_offer.items)) {
+      this.onToast?.("Inventory changed; you no longer have the offered Gold or items.", "warning", 2200);
+      return {
+        ok: false,
+        error: "Insufficient Gold or items to complete trade",
+        ...this.buildVillageStateResponse(),
+        active_trade: this._cloneVillageTradeSession(),
+        trade_completed: false,
+      };
+    }
+
+    session.my_accepted = true;
+    session.their_accepted = true;
+
+    inv.currency -= session.my_offer.currency;
+    for (const item of session.my_offer.items) {
+      consumeItemFromInventory(inv, item.item_id, item.quantity);
+    }
+    inv.currency += session.their_offer.currency;
+    for (const item of session.their_offer.items) {
+      mergeStackRespectingCapacity(inv, item);
+    }
+
+    session.completed = true;
+    const completedTrade = this._cloneVillageTradeSession(session);
+    this.villageTradeSession = null;
+
+    this.onToast?.(`Trade completed with ${completedTrade.partner_name}!`, "success", 2800);
+    return {
+      ok: true,
+      ...this.buildVillageStateResponse(),
+      active_trade: completedTrade,
+      trade_completed: true,
+    };
+  }
+
+  /**
+   * Cancels the active simulated P2P trade session cleanly.
+   */
+  handleVillageSandboxTradeCancel(sessionId) {
+    if (!this.sandboxEnabled) {
+      return { ok: false, error: "Sandbox mode is disabled", active_trade: null, trade_completed: false };
+    }
+    if (
+      this.villageTradeSession &&
+      (sessionId == null || Number(sessionId) === this.villageTradeSession.session_id)
+    ) {
+      const partnerName = this.villageTradeSession.partner_name;
+      this.villageTradeSession = null;
+      this.onToast?.(`Trade cancelled with ${partnerName}.`, "info", 1800);
+    }
+    return {
+      ok: true,
+      ...this.buildVillageStateResponse(),
+      active_trade: null,
+      trade_completed: false,
+    };
+  }
+
   resetVillageSandbox() {
     this.villageState = this._createInitialVillageState();
+    this.villageTradeSession = null;
     return this.seedVillageSandbox();
   }
 
@@ -476,6 +915,7 @@ export class DevToolsController {
         slots: inv.slots.map((s) => (s ? { ...s } : null)),
       },
       current_weight: computeInventoryWeight(inv),
+      active_trade: this._cloneVillageTradeSession(),
     };
   }
 

@@ -10,6 +10,325 @@ const HP_COLOR_EMERALD = new THREE.Color(0x22c55e);
 const HP_COLOR_AMBER = new THREE.Color(0xf59e0b);
 const HP_COLOR_CRIMSON = new THREE.Color(0xef4444);
 
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function getHealthBarHex(hpPct) {
+  if (hpPct >= 0.6) {
+    const t = (hpPct - 0.6) / 0.4;
+    const c = HP_COLOR_AMBER.clone().lerp(HP_COLOR_EMERALD, t);
+    return `#${c.getHexString()}`;
+  }
+  if (hpPct >= 0.25) {
+    const t = (hpPct - 0.25) / 0.35;
+    const c = HP_COLOR_CRIMSON.clone().lerp(HP_COLOR_AMBER, t);
+    return `#${c.getHexString()}`;
+  }
+  return `#${HP_COLOR_CRIMSON.getHexString()}`;
+}
+
+/**
+ * Creates a crisp camera-facing billboard health bar Sprite.
+ */
+export function createHealthBarSprite(options = {}) {
+  const scaleX = options.scaleX ?? 1.5;
+  const scaleY = options.scaleY ?? 0.22;
+  let canvas = null;
+  let ctx = null;
+  let tex = null;
+
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    try {
+      canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 24;
+      ctx = canvas.getContext?.("2d") || null;
+      if (ctx) {
+        tex = new THREE.CanvasTexture(canvas);
+        if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        }
+      }
+    } catch {
+      canvas = null;
+      ctx = null;
+      tex = null;
+    }
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    color: tex ? 0xffffff : 0x22c55e,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(scaleX, scaleY, 1);
+  sprite.renderOrder = 10;
+  sprite.visible = false;
+  sprite.userData._hpCanvas = canvas;
+  sprite.userData._hpCtx = ctx;
+  sprite.userData._hpTex = tex;
+  sprite.userData._lastQuantizedHp = -1;
+  return sprite;
+}
+
+/**
+ * Updates a billboard health bar sprite.
+ * Hidden automatically when full (`hpPct >= 0.999`) or non-health (`hpPct < 0`).
+ */
+export function updateHealthBarSprite(sprite, hpPct) {
+  if (!sprite) return;
+  if (!Number.isFinite(hpPct) || hpPct < 0.0 || hpPct >= 0.999) {
+    sprite.visible = false;
+    return;
+  }
+
+  const clamped = Math.max(0.0, Math.min(1.0, hpPct));
+  sprite.visible = true;
+
+  const quantized = Math.round(clamped * 100);
+  if (sprite.userData._lastQuantizedHp === quantized) {
+    return;
+  }
+  sprite.userData._lastQuantizedHp = quantized;
+
+  const ctx = sprite.userData._hpCtx;
+  const canvas = sprite.userData._hpCanvas;
+  const tex = sprite.userData._hpTex;
+  if (ctx && canvas) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const pad = 3;
+    ctx.clearRect(0, 0, w, h);
+
+    // Outer dark rounded frame
+    drawRoundedRect(ctx, 1, 1, w - 2, h - 2, 7);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.stroke();
+
+    // Inner track
+    const innerW = w - pad * 2;
+    const innerH = h - pad * 2;
+    drawRoundedRect(ctx, pad, pad, innerW, innerH, 5);
+    ctx.fillStyle = "rgba(30, 41, 59, 0.9)";
+    ctx.fill();
+
+    // Left-aligned color-shifting fill bar
+    if (clamped > 0.001) {
+      const fillW = Math.max(6, Math.round(innerW * clamped));
+      drawRoundedRect(ctx, pad, pad, fillW, innerH, 5);
+      ctx.fillStyle = getHealthBarHex(clamped);
+      ctx.fill();
+
+      // Subtle top gloss highlight
+      ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.fillRect(pad + 2, pad + 1, Math.max(2, fillW - 4), Math.max(2, Math.floor(innerH * 0.35)));
+    }
+
+    if (tex) tex.needsUpdate = true;
+  } else if (sprite.material?.color) {
+    sprite.material.color.set(getHealthBarHex(clamped));
+  }
+}
+
+/**
+ * Renders an overhead nameplate canvas Sprite (name + optional gold subtitle).
+ */
+function createNameplateSprite(name, subtitle = "", options = {}) {
+  const safeName = String(name || "").trim();
+  const safeSubtitle = String(subtitle || "").trim();
+  const nameColor = options.nameColor || "#f8fafc";
+  const subtitleColor = options.subtitleColor || "#fbbf24";
+  const hasSubtitle = safeSubtitle.length > 0;
+
+  let tex = null;
+  let aspect = 4.2;
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    try {
+      const canvas = document.createElement("canvas");
+      const width = 384;
+      const height = hasSubtitle ? 96 : 64;
+      canvas.width = width;
+      canvas.height = height;
+      aspect = width / height;
+      const ctx = canvas.getContext?.("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, width, height);
+
+        ctx.font = "700 28px system-ui, -apple-system, sans-serif";
+        const nameW = ctx.measureText(safeName).width;
+        let subW = 0;
+        if (hasSubtitle) {
+          ctx.font = "600 18px system-ui, -apple-system, sans-serif";
+          subW = ctx.measureText(safeSubtitle).width;
+        }
+        const pillW = Math.min(width - 8, Math.max(96, Math.max(nameW, subW) + 36));
+        const pillH = hasSubtitle ? 74 : 46;
+        const pillX = (width - pillW) / 2;
+        const pillY = (height - pillH) / 2;
+
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 12);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = options.borderColor || (hasSubtitle ? "rgba(251, 191, 36, 0.45)" : "rgba(148, 163, 184, 0.35)");
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        ctx.font = "700 28px system-ui, -apple-system, sans-serif";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(2, 6, 23, 0.85)";
+        const nameY = hasSubtitle ? height / 2 - 12 : height / 2 + 1;
+        ctx.strokeText(safeName, width / 2, nameY);
+        ctx.fillStyle = nameColor;
+        ctx.fillText(safeName, width / 2, nameY);
+
+        if (hasSubtitle) {
+          ctx.font = "600 18px system-ui, -apple-system, sans-serif";
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = "rgba(2, 6, 23, 0.85)";
+          const subY = height / 2 + 16;
+          ctx.strokeText(safeSubtitle, width / 2, subY);
+          ctx.fillStyle = subtitleColor;
+          ctx.fillText(safeSubtitle, width / 2, subY);
+        }
+
+        tex = new THREE.CanvasTexture(canvas);
+        if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        }
+      }
+    } catch {
+      tex = null;
+    }
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    color: tex ? 0xffffff : 0xf8fafc,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  const scaleY = hasSubtitle ? 0.78 : 0.52;
+  sprite.scale.set(scaleY * aspect, scaleY, 1);
+  sprite.renderOrder = 11;
+  return sprite;
+}
+
+/**
+ * Creates a compact floating interaction badge sprite (e.g. "[E]").
+ */
+function createPromptBadgeSprite(label = "[E]") {
+  let tex = null;
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 96;
+      canvas.height = 56;
+      const ctx = canvas.getContext?.("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawRoundedRect(ctx, 8, 6, 80, 44, 10);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "#fbbf24";
+        ctx.stroke();
+
+        ctx.font = "800 26px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#fef08a";
+        ctx.fillText(label, 48, 29);
+
+        tex = new THREE.CanvasTexture(canvas);
+        if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        }
+      }
+    } catch {
+      tex = null;
+    }
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    color: tex ? 0xffffff : 0xfbbf24,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.78, 0.45, 1);
+  sprite.renderOrder = 12;
+  return sprite;
+}
+
+function resolveNpcVariant(name = "", subtitle = "", explicit = "") {
+  const hint = `${explicit || ""} ${name || ""} ${subtitle || ""}`.toLowerCase();
+  if (hint.includes("ilmari") || hint.includes("smith") || hint.includes("forge")) {
+    return "blacksmith";
+  }
+  if (hint.includes("aino") || hint.includes("herbal") || hint.includes("apothecar") || hint.includes("potion")) {
+    return "herbalist";
+  }
+  if (hint.includes("väinö") || hint.includes("vaino") || hint.includes("elder")) {
+    return "elder";
+  }
+  return null;
+}
+
+function createSkyDomeTexture() {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return null;
+  }
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 4;
+    canvas.height = 512;
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx) return null;
+    const grad = ctx.createLinearGradient(0, 0, 0, 512);
+    grad.addColorStop(0.0, "#1c2d4f"); // Twilight blue zenith
+    grad.addColorStop(0.30, "#354d73"); // Upper dusk blue
+    grad.addColorStop(0.46, "#8c6970"); // Rose-mauve transition
+    grad.addColorStop(0.54, "#e69a68"); // Warm amber-peach horizon
+    grad.addColorStop(0.60, "#c87a4e"); // Golden dusk band
+    grad.addColorStop(0.72, "#4b3c46"); // Lower twilight
+    grad.addColorStop(1.0, "#1d1c29"); // Nadir
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 4, 512);
+    const tex = new THREE.CanvasTexture(canvas);
+    if ("colorSpace" in tex && THREE.SRGBColorSpace) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    return tex;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Returns true when running in a mobile/tablet viewport or coarse-pointer touch device.
  */
@@ -68,7 +387,6 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
     hasSatchel = false,
     hasLantern = false,
     hatStyle = "hood",
-    hasForwardChevron = false,
   } = options;
 
   const tunicMat = new THREE.MeshStandardMaterial({
@@ -95,13 +413,19 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
     metalness: 0.15,
   });
 
-  // Boots / lower legs
+  // Boots / lower legs pivoted at the hip (y = 0.56) for stride animation
   const legGeo = new THREE.CylinderGeometry(0.13, 0.15, 0.56, 8);
+  const legPivots = {};
   for (const side of [-1, 1]) {
+    const legPivot = new THREE.Group();
+    legPivot.position.set(side * 0.17, 0.56, 0);
     const leg = new THREE.Mesh(legGeo, bootMat);
-    leg.position.set(side * 0.17, 0.28, 0);
+    leg.position.set(0, -0.28, 0);
     leg.castShadow = true;
-    bodyGroup.add(leg);
+    legPivot.add(leg);
+    bodyGroup.add(legPivot);
+    if (side < 0) legPivots.leftLeg = legPivot;
+    else legPivots.rightLeg = legPivot;
   }
 
   // Tapered tunic torso + lower skirt hem
@@ -124,19 +448,27 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
   collar.position.set(0, 1.28, 0.28);
   bodyGroup.add(collar);
 
-  // Arms & hands
+  // Arms & hands pivoted at shoulder (y = 1.26) for stride animation
   const armGeo = new THREE.CylinderGeometry(0.095, 0.085, 0.54, 8);
   const handGeo = new THREE.SphereGeometry(0.085, 8, 8);
+  const armPivots = {};
   for (const side of [-1, 1]) {
+    const armPivot = new THREE.Group();
+    armPivot.position.set(side * 0.40, 1.26, 0.02);
+
     const arm = new THREE.Mesh(armGeo, tunicMat);
-    arm.position.set(side * 0.41, 1.02, 0.04);
+    arm.position.set(side * 0.04, -0.24, 0.02);
     arm.rotation.z = side * -0.18;
     arm.castShadow = true;
-    bodyGroup.add(arm);
+    armPivot.add(arm);
 
     const hand = new THREE.Mesh(handGeo, skinMat);
-    hand.position.set(side * 0.47, 0.74, 0.07);
-    bodyGroup.add(hand);
+    hand.position.set(side * 0.09, -0.52, 0.05);
+    armPivot.add(hand);
+
+    bodyGroup.add(armPivot);
+    if (side < 0) armPivots.leftArm = armPivot;
+    else armPivots.rightArm = armPivot;
   }
 
   // Optional shoulder pauldrons
@@ -152,16 +484,17 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
   }
 
   // Optional rear cloak
+  let cloakMesh = null;
   if (hasCloak) {
     const cloakMat = new THREE.MeshStandardMaterial({
       color: palette.cloak,
       roughness: 0.78,
     });
-    const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.82, 0.10), cloakMat);
-    cloak.position.set(0, 0.92, -0.34);
-    cloak.rotation.x = 0.14;
-    cloak.castShadow = true;
-    bodyGroup.add(cloak);
+    cloakMesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.82, 0.10), cloakMat);
+    cloakMesh.position.set(0, 0.92, -0.34);
+    cloakMesh.rotation.x = 0.14;
+    cloakMesh.castShadow = true;
+    bodyGroup.add(cloakMesh);
   }
 
   // Optional traveler backpack
@@ -192,26 +525,27 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
     bodyGroup.add(clasp);
   }
 
-  // Optional handheld warm lantern prop on left hand (+Z forward offset)
+  // Optional handheld warm lantern prop attached to left arm pivot
+  let lanternGlowMat = null;
   if (hasLantern) {
     const cageMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.35 });
-    const glowMat = new THREE.MeshStandardMaterial({
+    lanternGlowMat = new THREE.MeshStandardMaterial({
       color: 0xfbbf24,
       emissive: 0xf59e0b,
       emissiveIntensity: 1.2,
     });
     const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.16, 6), cageMat);
-    rod.position.set(-0.48, 0.66, 0.22);
-    bodyGroup.add(rod);
+    rod.position.set(-0.08, -0.60, 0.20);
+    armPivots.leftArm.add(rod);
 
-    const lanternBody = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.19, 0.15), glowMat);
-    lanternBody.position.set(-0.48, 0.54, 0.22);
-    bodyGroup.add(lanternBody);
+    const lanternBody = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.19, 0.15), lanternGlowMat);
+    lanternBody.position.set(-0.08, -0.72, 0.20);
+    armPivots.leftArm.add(lanternBody);
 
     const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.08, 4), cageMat);
     lanternCap.rotation.y = Math.PI / 4;
-    lanternCap.position.set(-0.48, 0.66, 0.22);
-    bodyGroup.add(lanternCap);
+    lanternCap.position.set(-0.08, -0.60, 0.20);
+    armPivots.leftArm.add(lanternCap);
   }
 
   // Head & +Z facial directional cue
@@ -263,15 +597,17 @@ function buildHumanoidBody(bodyGroup, palette, options = {}) {
     bodyGroup.add(band);
   }
 
-  // Forward directional chevron indicator for local player
-  if (hasForwardChevron) {
-    const chevronMat = new THREE.MeshBasicMaterial({ color: 0x60a5fa });
-    const chevron = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 4), chevronMat);
-    chevron.rotation.x = Math.PI / 2;
-    chevron.rotation.z = Math.PI / 4;
-    chevron.position.set(0, 1.05, 0.62);
-    bodyGroup.add(chevron);
-  }
+  return {
+    leftLeg: legPivots.leftLeg,
+    rightLeg: legPivots.rightLeg,
+    leftArm: armPivots.leftArm,
+    rightArm: armPivots.rightArm,
+    tunicMat,
+    trimMat,
+    hatMat,
+    cloakMesh,
+    lanternGlowMat,
+  };
 }
 
 /**
@@ -281,23 +617,29 @@ export class WorldRenderer {
   constructor(containerElement) {
     this.container = containerElement;
     this.entities = new Map();
+    this._entityLabels = new Map();
+    this._highlightedTargetKey = null;
     this.lanternHalos = [];
     this.floatingSprites = [];
     this.particleBursts = [];
     this._recoilState = null;
+    this._raycaster = new THREE.Raycaster();
+    this._pointerNdc = new THREE.Vector2();
+    this._desiredCamPos = new THREE.Vector3();
+    this._camInitialized = false;
     this.bloomEnabled = true;
     this.composer = null;
     this.bloomPass = null;
     this.audio = getSoundscapeEngine();
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x162032);
-    this.scene.fog = new THREE.FogExp2(0x162032, 0.0042);
+    this.scene.background = new THREE.Color(0x4a556f);
+    this.scene.fog = new THREE.FogExp2(0x8a6d62, 0.0046);
     this.worldObjects = new WorldObjectRenderer(this.scene);
 
     // Orbit Camera State
     this.orbitYaw = 0.0;
-    this.orbitPitch = 0.45;
-    this.orbitDistance = 24.0;
+    this.orbitPitch = 0.42;
+    this.orbitDistance = 15.5;
     this.isDragging = false;
     this.previousPointerPosition = { x: 0, y: 0 };
 
@@ -312,15 +654,15 @@ export class WorldRenderer {
       0.1,
       1000
     );
-    this.camera.position.set(0, 25, 35);
-    this.camera.lookAt(0, 0, 0);
+    this.camera.position.set(0, 12, 16);
+    this.camera.lookAt(0, 1.5, 0);
 
     // WebGL Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(getAdaptivePixelRatio());
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.container.appendChild(this.renderer.domElement);
@@ -365,11 +707,12 @@ export class WorldRenderer {
   }
 
   initLighting() {
-    const ambientLight = new THREE.AmbientLight(0xffedd5, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffe6cc, 0.68);
     this.scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffe4bd, 1.55);
-    dirLight.position.set(42, 68, 38);
+    // Warm golden-hour directional sunlight
+    const dirLight = new THREE.DirectionalLight(0xffd6a5, 1.68);
+    dirLight.position.set(42, 56, 38);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(1024, 1024);
     dirLight.shadow.camera.left = -42;
@@ -381,15 +724,16 @@ export class WorldRenderer {
     dirLight.shadow.bias = -0.0005;
     this.scene.add(dirLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.38);
+    // Cool twilight rim light for figure-ground separation
+    const rimLight = new THREE.DirectionalLight(0x9ab8e8, 0.48);
     rimLight.position.set(-45, 28, -42);
     this.scene.add(rimLight);
 
-    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e3a24, 0.55);
+    const hemiLight = new THREE.HemisphereLight(0xf2bfa0, 0x264129, 0.62);
     this.scene.add(hemiLight);
 
     // Warm central square lantern fill light above the well
-    const plazaWarmLight = new THREE.PointLight(0xffd28a, 0.85, 28, 1.5);
+    const plazaWarmLight = new THREE.PointLight(0xffd28a, 0.95, 30, 1.5);
     plazaWarmLight.position.set(0, 4.8, 0);
     this.scene.add(plazaWarmLight);
   }
@@ -398,8 +742,14 @@ export class WorldRenderer {
     const canvas = this.renderer?.domElement;
     if (!canvas) return;
 
+    const onContextMenu = (e) => {
+      e.preventDefault();
+    };
+
     const onPointerDown = (e) => {
       if (e.target && e.target.closest && e.target.closest("#hud-overlay, .modal-overlay")) return;
+      if (this.isFreeCamEnabled?.()) return;
+      if (e.button !== 0 && e.button !== 2) return;
       this.isDragging = true;
       this.previousPointerPosition = { x: e.clientX, y: e.clientY };
       try {
@@ -409,23 +759,28 @@ export class WorldRenderer {
 
     const onPointerMove = (e) => {
       if (!this.isDragging) return;
+      if (this.isFreeCamEnabled?.()) {
+        this.isDragging = false;
+        return;
+      }
       const deltaX = e.clientX - this.previousPointerPosition.x;
       const deltaY = e.clientY - this.previousPointerPosition.y;
       this.previousPointerPosition = { x: e.clientX, y: e.clientY };
 
       const sensitivity = 0.005;
-      this.orbitYaw += deltaX * sensitivity;
-      this.orbitPitch -= deltaY * sensitivity;
+      // Drag right orbits camera right; drag down tilts camera up/overhead naturally
+      this.orbitYaw -= deltaX * sensitivity;
+      this.orbitPitch += deltaY * sensitivity;
 
       // Clamp pitch to prevent gimbal lock singularities and ground plane clipping
-      this.orbitPitch = Math.max(0.05, Math.min(1.45, this.orbitPitch));
+      this.orbitPitch = Math.max(0.08, Math.min(1.42, this.orbitPitch));
     };
 
     const stopDrag = (e) => {
       if (this.isDragging) {
         this.isDragging = false;
         try {
-          if (e && e.pointerId) canvas.releasePointerCapture(e.pointerId);
+          if (e && e.pointerId != null) canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
       }
     };
@@ -433,11 +788,12 @@ export class WorldRenderer {
     const onWheel = (e) => {
       if (e.target && e.target.closest && e.target.closest("#hud-overlay, .modal-overlay")) return;
       e.preventDefault();
-      const zoomFactor = 0.03;
+      const zoomFactor = 0.025;
       this.orbitDistance += e.deltaY * zoomFactor;
       this.orbitDistance = Math.max(5.0, Math.min(60.0, this.orbitDistance));
     };
 
+    canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", stopDrag);
@@ -445,6 +801,7 @@ export class WorldRenderer {
     canvas.addEventListener("wheel", onWheel, { passive: false });
 
     this._cleanupCameraControls = () => {
+      canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", stopDrag);
@@ -454,9 +811,22 @@ export class WorldRenderer {
   }
 
   initEnvironment() {
+    // Warm dusk / golden-hour sky dome gradient sphere
+    const skyTex = createSkyDomeTexture();
+    const skyMat = new THREE.MeshBasicMaterial({
+      map: skyTex,
+      color: skyTex ? 0xffffff : 0x6b5b6e,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    });
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 32, 20), skyMat);
+    skyDome.renderOrder = -10;
+    this.scene.add(skyDome);
+
     // Coordinate ground grid (hidden by default so the village reads as a polished game world)
     this.gridHelper = new THREE.GridHelper(1000, 100, 0x3b82f6, 0x1e293b);
-    this.gridHelper.position.y = 0.005;
+    this.gridHelper.position.y = 0.025;
     if (this.gridHelper.material) {
       this.gridHelper.material.transparent = true;
       this.gridHelper.material.opacity = 0.16;
@@ -467,7 +837,7 @@ export class WorldRenderer {
     // Meadow ground plane + organic grassy tone patches
     const groundGeo = new THREE.PlaneGeometry(1000, 1000);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: 0x1b3822,
+      color: 0x24462a,
       roughness: 0.95,
       metalness: 0.02,
     });
@@ -477,20 +847,26 @@ export class WorldRenderer {
     this.scene.add(ground);
 
     const meadowPatchSpecs = [
-      [-15, -14, 9.5, 0x224429],
-      [16, -12, 8.5, 0x224429],
-      [-20, 14, 10.0, 0x162e1c],
-      [20, 14, 10.0, 0x224429],
-      [0, 24, 11.0, 0x224429],
-      [0, -22, 9.0, 0x162e1c],
+      [-15, -14, 9.5, 0x2c5231],
+      [16, -12, 8.5, 0x2c5231],
+      [-20, 14, 10.0, 0x1e3a23],
+      [20, 14, 10.0, 0x2c5231],
+      [0, 24, 11.0, 0x2c5231],
+      [0, -22, 9.0, 0x1e3a23],
     ];
     for (const [mx, mz, mr, col] of meadowPatchSpecs) {
       const patch = new THREE.Mesh(
         new THREE.CircleGeometry(mr, 24),
-        new THREE.MeshStandardMaterial({ color: col, roughness: 0.95 })
+        new THREE.MeshStandardMaterial({
+          color: col,
+          roughness: 0.95,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
       );
       patch.rotation.x = -Math.PI / 2;
-      patch.position.set(mx, 0.004, mz);
+      patch.position.set(mx, 0.015, mz);
       patch.receiveShadow = true;
       this.scene.add(patch);
     }
@@ -543,21 +919,27 @@ export class WorldRenderer {
 
   _buildPlazaAndPaths() {
     // Central cobblestone plaza disc
-    const plazaMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.88 });
+    const plazaMat = new THREE.MeshStandardMaterial({
+      color: 0x625d57,
+      roughness: 0.88,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
     const plaza = new THREE.Mesh(new THREE.CircleGeometry(14.2, 48), plazaMat);
     plaza.rotation.x = -Math.PI / 2;
-    plaza.position.y = 0.01;
+    plaza.position.y = 0.032;
     plaza.receiveShadow = true;
     this.scene.add(plaza);
 
     // Concentric stone rings (well hearth apron, mid-plaza inlay, outer curb)
     const ringSpecs = [
-      { inner: 0.0, outer: 3.3, y: 0.015, color: 0x6b6560, segs: 32 },
-      { inner: 3.3, outer: 3.7, y: 0.02, color: 0x78716c, segs: 32 },
-      { inner: 6.5, outer: 6.9, y: 0.016, color: 0x44403c, segs: 40 },
-      { inner: 6.9, outer: 7.45, y: 0.02, color: 0x78716c, segs: 40 },
-      { inner: 13.6, outer: 14.3, y: 0.02, color: 0x78716c, segs: 48 },
-      { inner: 14.3, outer: 14.8, y: 0.018, color: 0x44403c, segs: 48 },
+      { inner: 0.0, outer: 3.3, y: 0.042, color: 0x6b6560, segs: 32 },
+      { inner: 3.3, outer: 3.7, y: 0.048, color: 0x78716c, segs: 32 },
+      { inner: 6.5, outer: 6.9, y: 0.044, color: 0x44403c, segs: 40 },
+      { inner: 6.9, outer: 7.45, y: 0.048, color: 0x78716c, segs: 40 },
+      { inner: 13.6, outer: 14.3, y: 0.048, color: 0x78716c, segs: 48 },
+      { inner: 14.3, outer: 14.8, y: 0.044, color: 0x44403c, segs: 48 },
     ];
     for (const r of ringSpecs) {
       const geo = r.inner === 0.0
@@ -565,7 +947,13 @@ export class WorldRenderer {
         : new THREE.RingGeometry(r.inner, r.outer, r.segs);
       const mesh = new THREE.Mesh(
         geo,
-        new THREE.MeshStandardMaterial({ color: r.color, roughness: 0.84 })
+        new THREE.MeshStandardMaterial({
+          color: r.color,
+          roughness: 0.84,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        })
       );
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.y = r.y;
@@ -575,7 +963,14 @@ export class WorldRenderer {
 
     // Individual radial cobblestone paver accents
     const cobbleShades = [0x6c6660, 0x5c5752, 0x807972].map(
-      (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.88 })
+      (c) =>
+        new THREE.MeshStandardMaterial({
+          color: c,
+          roughness: 0.88,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        })
     );
     const cobbleGeo = new THREE.CylinderGeometry(0.42, 0.46, 0.03, 6);
     const cobbleRings = [
@@ -588,7 +983,7 @@ export class WorldRenderer {
       for (let i = 0; i < cr.count; i++) {
         const a = (i / cr.count) * Math.PI * 2 + (cr.radius * 0.1);
         const stone = new THREE.Mesh(cobbleGeo, cobbleShades[cobbleIdx % cobbleShades.length]);
-        stone.position.set(Math.cos(a) * cr.radius, 0.015, Math.sin(a) * cr.radius);
+        stone.position.set(Math.cos(a) * cr.radius, 0.036, Math.sin(a) * cr.radius);
         stone.rotation.y = a;
         stone.scale.set(1.0 + (cobbleIdx % 3) * 0.15, 1, 0.8 + (cobbleIdx % 2) * 0.2);
         stone.receiveShadow = true;
@@ -598,7 +993,13 @@ export class WorldRenderer {
     }
 
     // Radial dirt & flagstone pathways to buildings and south road
-    const pathMat = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.92 });
+    const pathMat = new THREE.MeshStandardMaterial({
+      color: 0x76583c,
+      roughness: 0.92,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
     const createPath = (x1, z1, x2, z2, width = 3.2) => {
       const dx = x2 - x1;
       const dz = z2 - z1;
@@ -607,7 +1008,7 @@ export class WorldRenderer {
       const path = new THREE.Mesh(new THREE.PlaneGeometry(width, length), pathMat);
       path.rotation.x = -Math.PI / 2;
       path.rotation.z = -angle;
-      path.position.set((x1 + x2) / 2, 0.013, (z1 + z2) / 2);
+      path.position.set((x1 + x2) / 2, 0.028, (z1 + z2) / 2);
       path.receiveShadow = true;
       this.scene.add(path);
 
@@ -618,7 +1019,7 @@ export class WorldRenderer {
         const sx = x1 + dx * t + (s % 2 === 0 ? 0.25 : -0.25);
         const sz = z1 + dz * t;
         const flagstone = new THREE.Mesh(cobbleGeo, cobbleShades[s % cobbleShades.length]);
-        flagstone.position.set(sx, 0.017, sz);
+        flagstone.position.set(sx, 0.04, sz);
         flagstone.scale.set(1.3, 1, 1.0);
         flagstone.receiveShadow = true;
         this.scene.add(flagstone);
@@ -953,7 +1354,14 @@ export class WorldRenderer {
    * [guid_lo, guid_hi, x, y, z, yaw, hp_pct, cast_pct, entity_type]
    */
   syncEntities(renderBuffer, localPlayerGuid = null) {
-    if (!renderBuffer || renderBuffer.length === 0) return;
+    if (!renderBuffer || renderBuffer.length === 0) {
+      for (const [guid, mesh] of this.entities.entries()) {
+        this.scene.remove(mesh);
+        disposeHierarchy(mesh);
+        this.entities.delete(guid);
+      }
+      return;
+    }
     // Reuse the same Set / typed-array view across frames to avoid per-frame garbage.
     const activeGuids = (this._activeGuids ??= new Set());
     activeGuids.clear();
@@ -991,45 +1399,63 @@ export class WorldRenderer {
       activeGuids.add(guid);
 
       let group = this.entities.get(guid);
+      const isLocal = localBigInt !== null && guid === localBigInt;
       if (!group) {
-        group = this.createEntityMesh(entityType, localBigInt !== null && guid === localBigInt);
+        group = this.createEntityMesh(entityType, isLocal);
         group.userData.bobPhase = Number(guid % 997n) * 0.13;
+        group.userData.entityId = String(guid);
+        group.userData.entityType = entityType;
+        group.userData.lastPosX = x;
+        group.userData.lastPosZ = z;
+        group.userData.moveSpeed = 0;
+        group.userData.stridePhase = 0;
         this.entities.set(guid, group);
         this.scene.add(group);
+
+        // Apply any pre-registered label or default label for players
+        const storedLabel = this._entityLabels?.get(String(guid));
+        if (storedLabel) {
+          this._applyEntityLabel(group, storedLabel.name, storedLabel.subtitle, storedLabel.options);
+        } else if (isLocal) {
+          this._applyEntityLabel(group, "You", "", { nameColor: "#7dd3fc", borderColor: "rgba(56, 189, 248, 0.55)" });
+        } else if (entityType === 1) {
+          this._applyEntityLabel(group, `Traveler #${String(guid).slice(-4)}`, "", { nameColor: "#a7f3d0" });
+        }
+
+        // Apply highlight if this entity is the active target
+        if (this._highlightedTargetKey && this._highlightedTargetKey === String(guid)) {
+          this._applyTargetHighlight(group, true);
+        }
+      } else {
+        const dx = x - (group.userData.lastPosX ?? x);
+        const dz = z - (group.userData.lastPosZ ?? z);
+        const horizDist = Math.hypot(dx, dz);
+        group.userData.lastPosX = x;
+        group.userData.lastPosZ = z;
+        // Accumulate recent horizontal displacement for smooth stride animation
+        group.userData.pendingDisplacement = (group.userData.pendingDisplacement || 0) + horizDist;
       }
 
       // Update position & rotation
       group.position.set(x, y, z);
       group.rotation.y = yaw;
 
-      // Update health bar scale and color-shift (emerald -> amber -> crimson)
-      const clampedHp = Math.max(0.0, Math.min(1.0, Number.isFinite(hpPct) ? hpPct : 1.0));
+      // Update health bar visibility and damage feedback
+      const rawHp = Number.isFinite(hpPct) ? hpPct : 1.0;
+      const clampedHp = rawHp < 0 ? rawHp : Math.max(0.0, Math.min(1.0, rawHp));
       const prevHp = group.userData._lastHpPct;
-      if (typeof prevHp === "number" && clampedHp < prevHp - 0.01) {
+      if (clampedHp >= 0 && typeof prevHp === "number" && prevHp >= 0 && clampedHp < prevHp - 0.01) {
         const dropPct = Math.max(1, Math.round((prevHp - clampedHp) * 100));
         this.spawnFloatingSprite({ x, y: y + 2.5, z }, `-${dropPct}%`, "#ef4444");
         this.audio?.playHullHit?.();
-        if (localBigInt !== null && guid === localBigInt) {
+        if (isLocal) {
           this.triggerCameraRecoil(0.2, 150);
         }
       }
       group.userData._lastHpPct = clampedHp;
 
       if (group.userData.hpBar) {
-        group.userData.hpBar.scale.x = Math.max(0.01, clampedHp);
-
-        const hpMat = group.userData.hpBar.material;
-        if (hpMat && hpMat.color) {
-          if (clampedHp >= 0.6) {
-            const t = (clampedHp - 0.6) / 0.4;
-            hpMat.color.lerpColors(HP_COLOR_AMBER, HP_COLOR_EMERALD, t);
-          } else if (clampedHp >= 0.25) {
-            const t = (clampedHp - 0.25) / 0.35;
-            hpMat.color.lerpColors(HP_COLOR_CRIMSON, HP_COLOR_AMBER, t);
-          } else {
-            hpMat.color.copy(HP_COLOR_CRIMSON);
-          }
-        }
+        updateHealthBarSprite(group.userData.hpBar, clampedHp);
       }
     }
 
@@ -1080,10 +1506,10 @@ export class WorldRenderer {
     let ringOpacity = 0.45;
 
     if (isLocalPlayer) {
-      buildHumanoidBody(
+      group.userData.rig = buildHumanoidBody(
         bodyGroup,
         { tunic: 0x2563eb, trim: 0x93c5fd, cloak: 0x1d4ed8, hat: 0x1e40af },
-        { hasCloak: true, hasPauldrons: true, hatStyle: "helm", hasForwardChevron: true }
+        { hasCloak: true, hasPauldrons: true, hatStyle: "helm" }
       );
       ringColor = 0x38bdf8;
       ringInner = 0.72;
@@ -1096,18 +1522,18 @@ export class WorldRenderer {
         new THREE.MeshBasicMaterial({ color: 0x60a5fa })
       );
       dirTip.rotation.x = Math.PI / 2;
-      dirTip.position.set(0, 0.03, 0.98);
+      dirTip.position.set(0, 0.055, 0.98);
       group.add(dirTip);
     } else if (entityType === 1) {
-      buildHumanoidBody(
+      group.userData.rig = buildHumanoidBody(
         bodyGroup,
         { tunic: 0x10b981, trim: 0xd97706, hat: 0x065f46 },
         { hasBackpack: true, hasPauldrons: true, hatStyle: "traveler" }
       );
       ringColor = 0x10b981;
     } else if (entityType === 2) {
-      // Villager NPC: purple merchant robe, satchel, handheld lantern, warm aura ring & golden marker
-      buildHumanoidBody(
+      // Villager NPC: default merchant robe, satchel, handheld lantern, warm aura ring & golden marker
+      group.userData.rig = buildHumanoidBody(
         bodyGroup,
         { tunic: 0x8b5cf6, trim: 0xf59e0b, hat: 0x6d28d9 },
         { hasSatchel: true, hasLantern: true, hatStyle: "merchant" }
@@ -1118,7 +1544,7 @@ export class WorldRenderer {
       ringOpacity = 0.65;
 
       // Floating golden merchant diamond marker
-      const markerGeo = new THREE.OctahedronGeometry(0.32);
+      const markerGeo = new THREE.OctahedronGeometry(0.24);
       const markerMat = new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
         metalness: 0.8,
@@ -1127,7 +1553,7 @@ export class WorldRenderer {
         emissiveIntensity: 0.55,
       });
       const marker = new THREE.Mesh(markerGeo, markerMat);
-      marker.position.y = 3.25;
+      marker.position.y = 3.35;
       group.add(marker);
       group.userData.marker = marker;
     } else {
@@ -1171,28 +1597,277 @@ export class WorldRenderer {
       })
     );
     groundRing.rotation.x = -Math.PI / 2;
-    groundRing.position.y = 0.022;
+    groundRing.position.y = 0.048;
     group.add(groundRing);
     if (entityType === 2 && !isLocalPlayer) {
       group.userData.auraRing = groundRing;
     }
 
-    // Floating overhead health bar + backing frame
-    const bgBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.44, 0.16, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a })
-    );
-    bgBar.position.set(0, 2.72, -0.02);
-    group.add(bgBar);
-
-    const barGeo = new THREE.BoxGeometry(1.4, 0.12, 0.05);
-    const barMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-    const hpBar = new THREE.Mesh(barGeo, barMat);
-    hpBar.position.y = 2.72;
+    // Billboarded overhead health bar (hidden when full health or hpPct < 0)
+    const hpBar = createHealthBarSprite({ scaleX: 1.5, scaleY: 0.22 });
+    hpBar.position.set(0, 2.38, 0);
     group.add(hpBar);
     group.userData.hpBar = hpBar;
 
     return group;
+  }
+
+  _findEntityGroup(entityId) {
+    if (entityId == null || !this.entities) return null;
+    try {
+      const key = typeof entityId === "bigint" ? entityId : BigInt(entityId);
+      const found = this.entities.get(key);
+      if (found) return found;
+    } catch {
+      // Fall through to string comparison
+    }
+    const strKey = String(entityId);
+    for (const [guid, group] of this.entities.entries()) {
+      if (String(guid) === strKey) return group;
+    }
+    return this.entities.get(Number(entityId)) ?? null;
+  }
+
+  /**
+   * Sets or updates the 3D overhead nameplate (and optional NPC outfit variant) for an entity.
+   */
+  setEntityLabel(entityId, name, subtitle = "", options = {}) {
+    if (entityId == null) return;
+    const key = String(entityId);
+    this._entityLabels ??= new Map();
+    this._entityLabels.set(key, { name, subtitle, options });
+
+    const group = this._findEntityGroup(entityId);
+    if (group) {
+      this._applyEntityLabel(group, name, subtitle, options);
+    }
+  }
+
+  /**
+   * Removes an entity's 3D overhead nameplate and disposes its sprite resources.
+   */
+  clearEntityLabel(entityId) {
+    if (entityId == null) return;
+    this._entityLabels?.delete(String(entityId));
+    const group = this._findEntityGroup(entityId);
+    if (group && group.userData.nameplate) {
+      group.remove(group.userData.nameplate);
+      disposeHierarchy(group.userData.nameplate);
+      group.userData.nameplate = null;
+    }
+  }
+
+  _applyEntityLabel(group, name, subtitle = "", options = {}) {
+    if (!group) return;
+    if (group.userData.nameplate) {
+      group.remove(group.userData.nameplate);
+      disposeHierarchy(group.userData.nameplate);
+      group.userData.nameplate = null;
+    }
+    const safeName = String(name || "").trim();
+    if (safeName.length > 0) {
+      const nameplate = createNameplateSprite(safeName, subtitle, options);
+      nameplate.position.set(0, subtitle ? 2.86 : 2.74, 0);
+      group.add(nameplate);
+      group.userData.nameplate = nameplate;
+    }
+
+    const variant = resolveNpcVariant(name, subtitle, options.variant || options.role);
+    if (variant) {
+      this._applyNpcOutfit(group, variant);
+    }
+  }
+
+  _applyNpcOutfit(group, variant) {
+    if (!group || !group.userData.rig || !group.userData.bodyGroup) return;
+    if (group.userData.npcVariant === variant) return;
+    group.userData.npcVariant = variant;
+
+    const rig = group.userData.rig;
+    const bodyGroup = group.userData.bodyGroup;
+
+    // Remove any previous variant accent group
+    if (group.userData.outfitAccent) {
+      bodyGroup.remove(group.userData.outfitAccent);
+      disposeHierarchy(group.userData.outfitAccent);
+      group.userData.outfitAccent = null;
+    }
+
+    const accentGroup = new THREE.Group();
+
+    if (variant === "blacksmith") {
+      rig.tunicMat?.color.setHex(0x3f3f46);
+      rig.trimMat?.color.setHex(0xf59e0b);
+      rig.hatMat?.color.setHex(0x27272a);
+      if (rig.lanternGlowMat) {
+        rig.lanternGlowMat.color.setHex(0xfbbf24);
+        rig.lanternGlowMat.emissive.setHex(0xea580c);
+        rig.lanternGlowMat.emissiveIntensity = 1.45;
+      }
+      // Charcoal leather blacksmith apron
+      const apronMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9 });
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.72, 0.08), apronMat);
+      apron.position.set(0, 0.80, 0.36);
+      apron.castShadow = true;
+      accentGroup.add(apron);
+      // Warm amber forge ring
+      if (group.userData.auraRing?.material?.color) {
+        group.userData.auraRing.material.color.setHex(0xf59e0b);
+      }
+      if (group.userData.marker?.material?.color) {
+        group.userData.marker.material.color.setHex(0xf59e0b);
+      }
+    } else if (variant === "herbalist") {
+      rig.tunicMat?.color.setHex(0x065f46);
+      rig.trimMat?.color.setHex(0x6ee7b7);
+      rig.hatMat?.color.setHex(0x047857);
+      if (rig.lanternGlowMat) {
+        rig.lanternGlowMat.color.setHex(0x6ee7b7);
+        rig.lanternGlowMat.emissive.setHex(0x10b981);
+        rig.lanternGlowMat.emissiveIntensity = 1.15;
+      }
+      // Emerald herbalist cloak
+      const cloakMat = new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.78 });
+      const cloak = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.88, 0.10), cloakMat);
+      cloak.position.set(0, 0.92, -0.34);
+      cloak.rotation.x = 0.16;
+      cloak.castShadow = true;
+      accentGroup.add(cloak);
+      if (group.userData.auraRing?.material?.color) {
+        group.userData.auraRing.material.color.setHex(0x34d399);
+      }
+      if (group.userData.marker?.material?.color) {
+        group.userData.marker.material.color.setHex(0x34d399);
+      }
+    } else if (variant === "elder") {
+      rig.tunicMat?.color.setHex(0x6d28d9);
+      rig.trimMat?.color.setHex(0xfbbf24);
+      rig.hatMat?.color.setHex(0x4c1d95);
+      if (rig.lanternGlowMat) {
+        rig.lanternGlowMat.color.setHex(0xfef08a);
+        rig.lanternGlowMat.emissive.setHex(0xfbbf24);
+        rig.lanternGlowMat.emissiveIntensity = 1.3;
+      }
+      // Royal purple mantle + gold stole trim
+      const robeMat = new THREE.MeshStandardMaterial({ color: 0x5b21b6, roughness: 0.72 });
+      const mantle = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.92, 0.12), robeMat);
+      mantle.position.set(0, 0.94, -0.34);
+      mantle.rotation.x = 0.15;
+      mantle.castShadow = true;
+      accentGroup.add(mantle);
+
+      const goldMat = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        metalness: 0.75,
+        roughness: 0.25,
+      });
+      const stole = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.70, 0.06), goldMat);
+      stole.position.set(0, 0.94, 0.37);
+      accentGroup.add(stole);
+      if (group.userData.auraRing?.material?.color) {
+        group.userData.auraRing.material.color.setHex(0xfbbf24);
+      }
+      if (group.userData.marker?.material?.color) {
+        group.userData.marker.material.color.setHex(0xfbbf24);
+      }
+    }
+
+    bodyGroup.add(accentGroup);
+    group.userData.outfitAccent = accentGroup;
+  }
+
+  /**
+   * Highlights the active target entity with a pulsing 3D selection ring and floating `[E]` badge.
+   */
+  setHighlightedTarget(entityId) {
+    const nextKey = entityId == null ? null : String(entityId);
+    if (this._highlightedTargetKey === nextKey) return;
+
+    if (this._highlightedTargetKey !== null) {
+      const prevGroup = this._findEntityGroup(this._highlightedTargetKey);
+      if (prevGroup) this._applyTargetHighlight(prevGroup, false);
+    }
+
+    this._highlightedTargetKey = nextKey;
+
+    if (nextKey !== null) {
+      const nextGroup = this._findEntityGroup(nextKey);
+      if (nextGroup) this._applyTargetHighlight(nextGroup, true);
+    }
+  }
+
+  _applyTargetHighlight(group, active) {
+    if (!group) return;
+    if (active) {
+      if (!group.userData.targetRing) {
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(1.02, 1.24, 36),
+          new THREE.MeshBasicMaterial({
+            color: 0xfbbf24,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.9,
+            depthWrite: false,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.06;
+        group.add(ring);
+        group.userData.targetRing = ring;
+      }
+      group.userData.targetRing.visible = true;
+
+      if (!group.userData.promptBadge && group.userData.entityType === 2) {
+        const badge = createPromptBadgeSprite("[E]");
+        badge.position.set(0, 3.82, 0);
+        group.add(badge);
+        group.userData.promptBadge = badge;
+      }
+      if (group.userData.promptBadge) {
+        group.userData.promptBadge.visible = true;
+      }
+    } else {
+      if (group.userData.targetRing) {
+        group.userData.targetRing.visible = false;
+      }
+      if (group.userData.promptBadge) {
+        group.userData.promptBadge.visible = false;
+      }
+    }
+  }
+
+  /**
+   * Raycasts against entity meshes at viewport client coordinates and returns entityId string or null.
+   */
+  pickEntityAtClientCoords(clientX, clientY) {
+    if (!this.camera || !this.renderer?.domElement || !this.entities || this.entities.size === 0) {
+      return null;
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+
+    this._pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this._raycaster.setFromCamera(this._pointerNdc, this.camera);
+
+    const targets = [];
+    for (const [guid, group] of this.entities.entries()) {
+      const targetObj = group.userData.bodyGroup || group;
+      targetObj.userData._pickId = String(guid);
+      targets.push(targetObj);
+    }
+
+    const hits = this._raycaster.intersectObjects(targets, true);
+    for (const hit of hits) {
+      let node = hit.object;
+      while (node) {
+        if (node.userData && typeof node.userData._pickId === "string") {
+          return node.userData._pickId;
+        }
+        node = node.parent;
+      }
+    }
+    return null;
   }
 
   /**
@@ -1217,7 +1892,13 @@ export class WorldRenderer {
     const cy = targetPos.y + targetOffsetY + this.orbitDistance * sinPitch;
     const cz = targetPos.z + this.orbitDistance * cosYaw * cosPitch;
 
-    this.camera.position.set(cx, cy, cz);
+    this._desiredCamPos.set(cx, cy, cz);
+    if (!this._camInitialized) {
+      this.camera.position.copy(this._desiredCamPos);
+      this._camInitialized = true;
+    } else {
+      this.camera.position.lerp(this._desiredCamPos, 0.16);
+    }
     this.camera.lookAt(targetPos.x, targetPos.y + targetOffsetY, targetPos.z);
     this._applyCameraRecoil();
   }
@@ -1285,11 +1966,13 @@ export class WorldRenderer {
       color: map ? 0xffffff : color,
       transparent: true,
       opacity: 1.0,
+      depthTest: false,
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(pos.x, pos.y, pos.z);
     sprite.scale.set(options.scaleX ?? 2.6, options.scaleY ?? 0.65, 1);
+    sprite.renderOrder = 12;
     this.scene.add(sprite);
 
     const entry = {
@@ -1411,20 +2094,64 @@ export class WorldRenderer {
 
   render() {
     const now = performance.now();
+    const dt = this._lastRenderAt ? Math.min(0.05, Math.max(0.001, (now - this._lastRenderAt) / 1000)) : 0.016;
+    this._lastRenderAt = now;
     const angle = now * 0.002;
 
-    // Animate smooth idle bobbing, NPC interaction aura pulses, and rotating merchant markers
+    // Animate stride swing, idle breathing bob, NPC aura pulses, target highlight & markers
     for (const group of this.entities.values()) {
       const phase = group.userData.bobPhase || 0;
-      if (group.userData.bodyGroup) {
-        group.userData.bodyGroup.position.y = Math.sin(now * 0.0032 + phase) * 0.055;
+      const disp = group.userData.pendingDisplacement || 0;
+      group.userData.pendingDisplacement = 0;
+      const instantSpeed = disp / dt;
+      const prevSpeed = group.userData.moveSpeed || 0;
+      const smoothedSpeed = prevSpeed + (Math.min(12, instantSpeed) - prevSpeed) * Math.min(1, dt * 10);
+      group.userData.moveSpeed = smoothedSpeed;
+
+      const isMoving = smoothedSpeed > 0.25;
+      const rig = group.userData.rig;
+      if (rig && rig.leftLeg && rig.rightLeg && rig.leftArm && rig.rightArm) {
+        if (isMoving) {
+          group.userData.stridePhase = (group.userData.stridePhase || 0) + dt * (6.5 + smoothedSpeed * 0.65);
+          const strideAmp = Math.min(0.68, 0.22 + smoothedSpeed * 0.06);
+          const swing = Math.sin(group.userData.stridePhase) * strideAmp;
+          rig.leftLeg.rotation.x = swing;
+          rig.rightLeg.rotation.x = -swing;
+          rig.leftArm.rotation.x = -swing * 0.72;
+          rig.rightArm.rotation.x = swing * 0.72;
+          if (group.userData.bodyGroup) {
+            group.userData.bodyGroup.position.y = Math.abs(Math.sin(group.userData.stridePhase)) * 0.085;
+          }
+        } else {
+          const damp = Math.max(0, 1 - dt * 12);
+          rig.leftLeg.rotation.x *= damp;
+          rig.rightLeg.rotation.x *= damp;
+          rig.leftArm.rotation.x *= damp;
+          rig.rightArm.rotation.x *= damp;
+          if (group.userData.bodyGroup) {
+            group.userData.bodyGroup.position.y = Math.sin(now * 0.0032 + phase) * 0.04;
+          }
+        }
+      } else if (group.userData.bodyGroup) {
+        group.userData.bodyGroup.position.y = Math.sin(now * 0.0032 + phase) * 0.045;
       }
+
       if (group.userData.marker) {
         group.userData.marker.rotation.y = angle;
-        group.userData.marker.position.y = 3.25 + Math.sin(now * 0.003 + phase) * 0.09;
+        group.userData.marker.position.y = 3.35 + Math.sin(now * 0.003 + phase) * 0.08;
       }
       if (group.userData.auraRing && group.userData.auraRing.material) {
         group.userData.auraRing.material.opacity = 0.52 + 0.18 * Math.sin(now * 0.004 + phase);
+      }
+      if (group.userData.targetRing && group.userData.targetRing.visible) {
+        const pulse = 1.0 + Math.sin(now * 0.0065) * 0.09;
+        group.userData.targetRing.scale.set(pulse, pulse, 1);
+        if (group.userData.targetRing.material) {
+          group.userData.targetRing.material.opacity = 0.65 + Math.sin(now * 0.0065) * 0.25;
+        }
+      }
+      if (group.userData.promptBadge && group.userData.promptBadge.visible) {
+        group.userData.promptBadge.position.y = 3.82 + Math.sin(now * 0.005) * 0.08;
       }
       if (group.userData.migrationRing) {
         const remaining = (group.userData.migrationFlashUntil || 0) - now;
