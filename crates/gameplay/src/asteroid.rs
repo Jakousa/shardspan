@@ -1239,6 +1239,8 @@ impl GameplayPlugin for AsteroidMiningPlugin {
         ctx.event_queue.register_ephemeral::<EntityDiedEvent>();
         ctx.codecs
             .register::<StationVaultComponent>("station_vault");
+        ctx.codecs
+            .register::<DronePatrolState>("drone_patrol_state");
         ctx.hooks.register_handler(Box::new(PilotStarterKitHook));
         ctx.hooks.register_handler(Box::new(TradeDistanceHook {
             trade_manager: self.trade_manager.clone(),
@@ -1392,6 +1394,13 @@ mod tests {
         let mut sim = TickSimulation::new(1, bounds);
         bootstrap_asteroid_world(&mut sim);
         sim
+    }
+
+    #[test]
+    fn test_bootstrap_asteroid_world_passes_migration_codec_validation() {
+        let sim = setup_asteroid_sim();
+        shardspan_node::network::migration::validate_migration_codecs(&sim, &[])
+            .expect("all bootstrapped asteroid entities must have registered migration codecs");
     }
 
     #[test]
