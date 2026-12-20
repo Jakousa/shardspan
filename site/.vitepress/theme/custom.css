@@ -137,6 +137,14 @@
   line-height: 1.65;
 }
 
+.game-card-actions {
+  margin-top: auto;
+  padding-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
 .cta-banner {
   background: linear-gradient(135deg, var(--vp-c-bg-soft) 0%, var(--vp-c-brand-soft) 100%);
   border: 1px solid var(--vp-c-divider);

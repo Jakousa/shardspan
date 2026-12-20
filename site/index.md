@@ -7,13 +7,13 @@ hero:
   tagline: "Server-authoritative 3D spatial partitioning, 2PC live entity migration, 88.05% delta-compression bandwidth reduction, and HTTP/3 WebTransport + WSS ingress."
   actions:
     - theme: brand
-      text: Play Live Demo
-      link: /#live-demo
+      text: Play Village RPG
+      link: https://demo.shardspan.com/?game=village
     - theme: alt
-      text: Quickstart
-      link: /#quickstart
+      text: Play Asteroid Miners
+      link: https://demo.shardspan.com/?game=asteroid
     - theme: alt
-      text: Read Developer Docs
+      text: Developer Docs
       link: /docs/
 
 features:
@@ -113,6 +113,9 @@ features:
         <li><strong>Gameplay</strong>: Grounded cobblestone plaza with patrolling artisans (<em>Blacksmith Ilmari</em>, <em>Herbalist Aino</em>, <em>Elder Väinö</em>), NPC barter recipes, and atomic two-player gold/item trading.</li>
         <li><strong>Kubernetes Overlay</strong>: <code>k8s/overlays/game-village/</code></li>
       </ul>
+      <div class="game-card-actions">
+        <a class="cta-btn cta-btn-primary" href="https://demo.shardspan.com/?game=village" target="_blank" rel="noopener">Play Village RPG Live ↗</a>
+      </div>
     </div>
     <div class="game-card">
       <span class="game-badge">shardspan-asteroid-node · ?game=asteroid</span>
@@ -123,6 +126,9 @@ features:
         <li><strong>Gameplay</strong>: Carve destructible <code>16×16×16</code> palette voxel asteroids (Titanium, Solar Gold, Void Crystal), fight PvP laser dogfights with full-loot drops, and bank cargo at the Home Orbital Station.</li>
         <li><strong>Kubernetes Overlay</strong>: <code>k8s/overlays/game-asteroid/</code></li>
       </ul>
+      <div class="game-card-actions">
+        <a class="cta-btn cta-btn-primary" href="https://demo.shardspan.com/?game=asteroid" target="_blank" rel="noopener">Play Asteroid Miners Live ↗</a>
+      </div>
     </div>
   </div>
 </div>
@@ -134,9 +140,10 @@ features:
     Jump straight into the hosted demo cluster or run the full distributed stack locally — Director, multi-node simulation, Edge Gateway (WebTransport + WSS), and the Three.js + Rust/WASM browser client — with a single command.
   </p>
 
-  <p class="section-lead" style="margin-bottom: 1rem;">
-    Hosted demos: <a href="https://demo.shardspan.com/?game=village"><strong>demo.shardspan.com/?game=village</strong></a> (Medieval Village RPG) · <a href="https://demo.shardspan.com/?game=asteroid"><strong>demo.shardspan.com/?game=asteroid</strong></a> (6DoF Voxel Asteroid Miners)
-  </p>
+  <div class="cta-actions" style="margin-bottom: 1.75rem;">
+    <a class="cta-btn cta-btn-primary" href="https://demo.shardspan.com/?game=village" target="_blank" rel="noopener">Play Medieval Village RPG ↗</a>
+    <a class="cta-btn cta-btn-primary" href="https://demo.shardspan.com/?game=asteroid" target="_blank" rel="noopener">Play 6DoF Asteroid Miners ↗</a>
+  </div>
 
 ```bash
 # Clone and boot the full distributed stack via Docker Compose
@@ -170,8 +177,8 @@ docker compose up -d
       Explore the crate architecture, <code>0x4D4D</code> binary wire protocol, and dual-game plugin authoring guides in the Developer Docs Portal.
     </p>
     <div class="cta-actions">
-      <a class="cta-btn cta-btn-primary" href="#live-demo">Play Live Demo</a>
-      <a class="cta-btn cta-btn-secondary" href="#quickstart">Quickstart</a>
+      <a class="cta-btn cta-btn-primary" href="https://demo.shardspan.com/?game=village" target="_blank" rel="noopener">Play Village RPG ↗</a>
+      <a class="cta-btn cta-btn-secondary" href="https://demo.shardspan.com/?game=asteroid" target="_blank" rel="noopener">Play Asteroid Miners ↗</a>
       <a class="cta-btn cta-btn-secondary" href="/docs/">Read Developer Docs</a>
     </div>
   </div>
