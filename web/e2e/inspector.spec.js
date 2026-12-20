@@ -1185,24 +1185,71 @@ test.describe("Shardspan Web Inspector E2E", () => {
 async function walkToBlacksmithIlmari(page) {
   const targetPanel = page.locator("#target-panel");
   const targetName = page.locator("#target-name");
+  const valPos = page.locator("#val-pos");
+  const xrayDrawer = page.locator("#xray-drawer");
 
-  // Camera-relative from spawn (0, 0, 5) toward Blacksmith Ilmari at (-9, 0, -6)
-  // Step forward (W) & left (A) while polling for Ilmari's proximity prompt
-  await page.keyboard.down("w");
-  await page.keyboard.down("a");
-  try {
-    for (let attempt = 0; attempt < 30; attempt++) {
-      if (await targetPanel.isVisible()) {
-        const name = (await targetName.textContent()) || "";
-        if (name.includes("Blacksmith Ilmari")) {
-          return;
-        }
+  const isIlmariVisible = async () => {
+    if (await targetPanel.isVisible()) {
+      const name = (await targetName.textContent()) || "";
+      if (name.includes("Blacksmith Ilmari")) return true;
+    }
+    return false;
+  };
+
+  if (await isIlmariVisible()) return;
+
+  // Open Engine X-Ray temporarily to read exact player coordinates (FPS-independent steering on slow CI runners)
+  const wasXrayOpen = await xrayDrawer.isVisible();
+  if (!wasXrayOpen) {
+    await page.keyboard.press("Tab");
+    await expect(xrayDrawer).toBeVisible({ timeout: 3000 });
+  }
+
+  const readPos = async () => {
+    const txt = (await valPos.textContent()) || "";
+    const m = txt.match(/X:\s*(-?\d+(?:\.\d+)?),\s*Y:\s*(-?\d+(?:\.\d+)?),\s*Z:\s*(-?\d+(?:\.\d+)?)/);
+    return m ? { x: parseFloat(m[1]), z: parseFloat(m[3]) } : { x: 0, z: 5 };
+  };
+
+  const holdKeys = new Set();
+  const syncKeys = async (wantW, wantS, wantA, wantD) => {
+    const pairs = [
+      ["w", wantW],
+      ["s", wantS],
+      ["a", wantA],
+      ["d", wantD],
+    ];
+    for (const [k, want] of pairs) {
+      if (want && !holdKeys.has(k)) {
+        await page.keyboard.down(k);
+        holdKeys.add(k);
+      } else if (!want && holdKeys.has(k)) {
+        await page.keyboard.up(k);
+        holdKeys.delete(k);
       }
-      await page.waitForTimeout(150);
+    }
+  };
+
+  try {
+    const targetX = -9.0;
+    const targetZ = -6.0;
+    for (let step = 0; step < 80; step++) {
+      if (await isIlmariVisible()) break;
+      const pos = await readPos();
+      // Route around the central Village Well at (0, 0) if still east of x=-4 and near z=0
+      const goalX = pos.x > -4.0 && Math.abs(pos.z) < 4.0 ? -6.5 : targetX;
+      const goalZ = pos.x > -4.0 && Math.abs(pos.z) < 4.0 ? 5.0 : targetZ;
+      const dx = goalX - pos.x;
+      const dz = goalZ - pos.z;
+      if (Math.hypot(dx, dz) < 1.5 && goalX === targetX) break;
+      await syncKeys(dz < -0.5, dz > 0.5, dx < -0.5, dx > 0.5);
+      await page.waitForTimeout(120);
     }
   } finally {
-    await page.keyboard.up("a");
-    await page.keyboard.up("w");
+    await syncKeys(false, false, false, false);
+    if (!wasXrayOpen && (await xrayDrawer.isVisible())) {
+      await page.keyboard.press("Tab");
+    }
   }
 
   await expect(targetPanel).toBeVisible({ timeout: 5000 });
