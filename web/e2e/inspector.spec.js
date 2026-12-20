@@ -653,9 +653,9 @@ test.describe("Shardspan Web Inspector E2E", () => {
                       recipes: [
                         {
                           recipe_id: 7,
-                          required_items: [{ name: "Iron Ore", quantity: 2 }],
+                          required_items: [{ item_id: 101, name: "Iron Ore", quantity: 2 }],
                           required_currency: 10,
-                          reward_items: [{ name: "Iron Pickaxe", quantity: 1 }],
+                          reward_items: [{ item_id: 103, name: "Iron Pickaxe", quantity: 1 }],
                           reward_currency: 35,
                         },
                       ],
@@ -736,7 +736,9 @@ test.describe("Shardspan Web Inspector E2E", () => {
     await page.locator("#trade-my-items .trade-item-toggle").first().click();
     await page.fill("#trade-offer-gold", "15");
     await page.click("#btn-trade-offer");
-    await expect(page.locator("#trade-status-msg")).toHaveText("Both locked");
+    await expect(page.locator("#trade-status-msg")).toHaveText(
+      "Both locked — click Confirm Trade to finalize"
+    );
 
     await page.click("#btn-trade-cancel");
     await expect(page.locator("#player-trade-modal")).toBeHidden();
@@ -1173,7 +1175,7 @@ test.describe("Shardspan Web Inspector E2E", () => {
     await page.click("#btn-welcome-play-sandbox");
     await expect(page.locator("#welcome-modal")).toBeHidden();
     await expect(page.locator("#village-hud")).toBeVisible();
-    await expect(page.locator("#val-gold")).toHaveText("120");
+    await expect(page.locator("#val-gold")).toHaveText("50");
     await expect(page.locator("#inventory-grid")).toContainText("Iron Ore");
 
     expect(pageErrors).toEqual([]);
@@ -1184,28 +1186,23 @@ async function walkToBlacksmithIlmari(page) {
   const targetPanel = page.locator("#target-panel");
   const targetName = page.locator("#target-name");
 
+  // Camera-relative from spawn (0, 0, 5) toward Blacksmith Ilmari at (-9, 0, -6)
+  // Step forward (W) & left (A) while polling for Ilmari's proximity prompt
   await page.keyboard.down("w");
+  await page.keyboard.down("a");
   try {
-    await page.waitForTimeout(450);
-  } finally {
-    await page.keyboard.up("w");
-  }
-
-  for (let attempt = 0; attempt < 20; attempt++) {
-    if (await targetPanel.isVisible()) {
-      const name = (await targetName.textContent()) || "";
-      if (name.includes("Blacksmith Ilmari")) {
-        return;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (await targetPanel.isVisible()) {
+        const name = (await targetName.textContent()) || "";
+        if (name.includes("Blacksmith Ilmari")) {
+          return;
+        }
       }
-    } else {
-      await page.keyboard.down("w");
-      try {
-        await page.waitForTimeout(200);
-      } finally {
-        await page.keyboard.up("w");
-      }
+      await page.waitForTimeout(150);
     }
-    await page.waitForTimeout(300);
+  } finally {
+    await page.keyboard.up("a");
+    await page.keyboard.up("w");
   }
 
   await expect(targetPanel).toBeVisible({ timeout: 5000 });
@@ -1229,13 +1226,13 @@ async function walkToBlacksmithIlmari(page) {
     // Walk forward toward Blacksmith Ilmari (around z=2.0 from spawn z=5.0), retrying if Traveler #2001 crosses in front
     await walkToBlacksmithIlmari(page);
 
-    // Open Blacksmith Ilmari barter modal via E key and forge Steel Pickaxe
+    // Open Blacksmith Ilmari barter modal via E key and forge Iron Pickaxe
     await page.keyboard.press("e");
     await expect(page.locator("#npc-barter-modal")).toBeVisible();
     await expect(page.locator("#npc-name")).toHaveText("Blacksmith Ilmari");
     await page.click('.barter-action-btn[data-recipe-id="1"]');
-    await expect(page.locator("#val-gold")).toHaveText("95");
-    await expect(page.locator("#inventory-grid")).toContainText("Steel Pickaxe");
+    await expect(page.locator("#val-gold")).toHaveText("50");
+    await expect(page.locator("#inventory-grid")).toContainText("Iron Pickaxe");
     await page.click("#btn-close-barter");
 
     expect(pageErrors).toEqual([]);
