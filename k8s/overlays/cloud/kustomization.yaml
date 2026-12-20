@@ -12,10 +12,10 @@ resources:
 
 images:
   - name: mmo-server:local
-    newName: jakousa/mmo-server
+    newName: jakousa/shardspan-server
     newTag: latest
-  - name: jakousa/mmo-web
-    newName: jakousa/mmo-web
+  - name: jakousa/shardspan-web
+    newName: jakousa/shardspan-web
     newTag: latest
 
 patches:

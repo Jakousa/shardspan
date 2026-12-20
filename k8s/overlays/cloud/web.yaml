@@ -25,7 +25,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: web
-          image: jakousa/mmo-web:latest
+          image: jakousa/shardspan-web:latest
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false
@@ -110,10 +110,10 @@ metadata:
 spec:
   tls:
     - hosts:
-        - rust-server.kousa.dev
-      secretName: rust-server-tls
+        - demo.shardspan.com
+      secretName: demo-shardspan-tls
   rules:
-    - host: rust-server.kousa.dev
+    - host: demo.shardspan.com
       http:
         paths:
           - path: /cert-hash
@@ -172,10 +172,10 @@ metadata:
 spec:
   tls:
     - hosts:
-        - rust-server.kousa.dev
-      secretName: rust-server-tls
+        - demo.shardspan.com
+      secretName: demo-shardspan-tls
   rules:
-    - host: rust-server.kousa.dev
+    - host: demo.shardspan.com
       http:
         paths:
           - path: /village/cert-hash

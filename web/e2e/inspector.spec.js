@@ -268,13 +268,15 @@ test.describe("Shardspan Web Inspector E2E", () => {
     const initialPos = await posEl.textContent();
     expect(initialPos).toContain("X: 0.0, Y: 0.0, Z:");
 
-    // Move forward with W
+    // Move forward with W until at least one render frame processes the input
     await page.keyboard.down("w");
-    await page.waitForTimeout(350);
-    await page.keyboard.up("w");
-
-    const afterW = await posEl.textContent();
-    expect(afterW).not.toEqual(initialPos);
+    try {
+      await expect
+        .poll(async () => await posEl.textContent(), { timeout: 5000 })
+        .not.toEqual(initialPos);
+    } finally {
+      await page.keyboard.up("w");
+    }
 
     // Mouse drag orbit on canvas should not throw
     const { pageErrors } = attachErrorCollectors(page);

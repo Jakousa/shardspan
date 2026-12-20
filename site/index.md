@@ -131,7 +131,11 @@ features:
   <span class="section-eyebrow">Play Live Demo</span>
   <h2>Launch the 3D Web Visual Inspector in 60 Seconds</h2>
   <p class="section-lead">
-    Run the full distributed cluster locally — Director, multi-node simulation, Edge Gateway (WebTransport + WSS), and the Three.js + Rust/WASM browser client — with a single command.
+    Jump straight into the hosted demo cluster or run the full distributed stack locally — Director, multi-node simulation, Edge Gateway (WebTransport + WSS), and the Three.js + Rust/WASM browser client — with a single command.
+  </p>
+
+  <p class="section-lead" style="margin-bottom: 1rem;">
+    Hosted demos: <a href="https://demo.shardspan.com/?game=village"><strong>demo.shardspan.com/?game=village</strong></a> (Medieval Village RPG) · <a href="https://demo.shardspan.com/?game=asteroid"><strong>demo.shardspan.com/?game=asteroid</strong></a> (6DoF Voxel Asteroid Miners)
   </p>
 
 ```bash
@@ -142,7 +146,7 @@ docker compose up -d
 ```
 
   <p class="section-lead" style="margin-top: 1rem;">
-    Open <strong>http://localhost:3000/?game=village</strong> for Medieval Village RPG or <strong>http://localhost:3000/?game=asteroid</strong> for 6DoF Voxel Asteroid Miners.
+    Or open locally at <strong>http://localhost:3000/?game=village</strong> or <strong>http://localhost:3000/?game=asteroid</strong>.
   </p>
 </div>
 
