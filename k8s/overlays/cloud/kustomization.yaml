@@ -13,10 +13,10 @@ resources:
 images:
   - name: mmo-server:local
     newName: jakousa/shardspan-server
-    newTag: latest
+    newTag: sha-3e7a858
   - name: jakousa/shardspan-web
     newName: jakousa/shardspan-web
-    newTag: latest
+    newTag: sha-3e7a858
 
 patches:
   - target:
